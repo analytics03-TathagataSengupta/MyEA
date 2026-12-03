@@ -246,7 +246,8 @@ def test():
                 result = {"error": "This number is on several employees: " + ", ".join(person["candidates"])}
             else:
                 result = {"person": person, "silent": ans.silent, "reason": ans.reason,
-                          "text": ans.text, "language": ans.language, "spoken": ans.spoken_text}
+                          "text": ans.text, "language": ans.language, "spoken": ans.spoken_text,
+                          "files": ([ans.pdf[1]] if ans.pdf else []) + [f[1] for f in ans.files]}
         except mcp_client.NotConnected:
             result = {"error": "Not connected to Alcove data: press Connect on the dashboard "
                                "(or configure direct MySQL)."}

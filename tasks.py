@@ -8,11 +8,10 @@ never from the model or the message text.
   * The sender's number is matched to ONE active employee in
     Employee_Master (Whatsapp, else Contact_number), or to an admin-set
     override (store.phone_overrides).
-  * They may see themselves plus everyone beneath them by HOD_ID or
-    Reporting_DOER_id, walked like alcove_mcp_server/db.visible_emp_codes:
-    the same collation fix, self-reference guard, junk-parent guard and
-    depth cap.
-  * Phones in ADMIN_PHONES may see anyone.
+  * INACTIVE employees and numbers not in Employee_Master are ignored.
+  * What they may see follows the EM Report (access.py): full access for
+    FULL_ACCESS_CODES / ADMIN_PHONES; otherwise self + HOD team + their
+    doers + (director / EA) the director's codes and doers, one level.
 
 Every function here takes that scope and only ever queries codes inside it.
 The model chooses WHICH of those people and WHAT period, never the scope.
@@ -26,6 +25,8 @@ Task sources (the EM Report's own definitions, New Intrasite V2/APP.py):
   Checklist   alcove_checklist.checklist_data  Action 'On Time'|'Delayed'|NULL
   Delegation  alcovedb_2024.delegation_tasks   latest row per task_id, no 'Cancel'
   Ticket      alcovedb_2024.support_tickets    on the solver, no 'Cancel'
+  FMS steps   <each FMS schema>.tasks          Master Pending dashboard rules
+  EM score    the three above per finished Mon-Sun week, + em_report_score
 """
 
 import re
@@ -33,6 +34,7 @@ import time
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import access
 import config
 import db_direct
 import mcp_client
@@ -101,25 +103,32 @@ def _phone_digits(phone):
     return d[-10:] if len(d) >= 10 else None
 
 
+# Inactive employees (left the company) are ignored everywhere: as askers,
+# in team lists and in name search. Matched like the intrasite does
+# (anything not INACTIVE is current), tolerant of case and stray spaces.
+_ACTIVE = "UPPER(TRIM(COALESCE(STATUS,''))) <> 'INACTIVE'"
+
 _EMP_COLS = ("Emp_Code, Person_Accountable AS name, Designation, Department, "
              "HOD_ID, Reporting_DOER_id, STATUS")
 
 
 def identify(phone):
-    """The employee behind a WhatsApp number, or None. Returns a dict with
-    emp_code, name, designation, department; plus 'ambiguous' when the
-    number is on several active rows (we then refuse to guess)."""
+    """The employee behind a WhatsApp number, or None (the bot then ignores
+    the message). Several active rows under the SAME name are one person
+    holding several codes (directors do, e.g. Yashaswi Shroff has three):
+    the preferred code is used and the others become aliases. Rows under
+    different names are a data error: {'ambiguous': True, ...}."""
     override = store.override_for(phone)
     if override:
         rows = _q(f"SELECT {_EMP_COLS} FROM alcovedb_2024.Employee_Master "
-                  f"WHERE Emp_Code = '{_code(override)}' AND STATUS <> 'INACTIVE'", limit=1)
+                  f"WHERE Emp_Code = '{_code(override)}' AND UPPER(TRIM(COALESCE(STATUS,''))) <> 'INACTIVE'", limit=1)
         return _person(rows[0]) if rows else None
 
     ten = _phone_digits(phone)
     if not ten:
         return None
     rows = _q(f"SELECT {_EMP_COLS} FROM alcovedb_2024.Employee_Master "
-              f"WHERE STATUS <> 'INACTIVE' "
+              f"WHERE UPPER(TRIM(COALESCE(STATUS,''))) <> 'INACTIVE' "
               f"AND (Whatsapp LIKE '%{ten}%' OR Contact_number LIKE '%{ten}%')", limit=10)
     people = {}
     for r in rows:
@@ -129,70 +138,96 @@ def identify(phone):
             continue
     if not people:
         return None
-    if len(people) > 1:
+    names = {re.sub(r"\s+", " ", (r.get("name") or "").strip().lower()) for r in people.values()}
+    if len(people) > 1 and len(names) > 1:
         return {"ambiguous": True, "candidates": sorted(people)}
-    return _person(next(iter(people.values())))
+    codes = sorted(people)
+    preferred = next((c for c in codes if c in config.FULL_ACCESS_CODES), None) \
+        or next((c for c in codes if c in access.PC_DIRECTORS or c in access.PC_DIRECTOR_EAS), None) \
+        or codes[0]
+    person = _person(people[preferred])
+    person["aliases"] = [c for c in codes if c != preferred]
+    return person
 
 
 def _person(r):
     return {"emp_code": _code(r.get("Emp_Code")), "name": (r.get("name") or "").strip(),
             "designation": (r.get("Designation") or "").strip(),
-            "department": (r.get("Department") or "").strip()}
-
-
-def visible_codes(emp_code, max_depth=5):
-    """emp_code plus everyone beneath them by HOD_ID or Reporting_DOER_id."""
-    me = _code(emp_code)
-    seen, frontier = {me}, [me]
-    for _ in range(max_depth):
-        if not frontier:
-            break
-        lst = _in_list(frontier)
-        rows = _q(f"SELECT DISTINCT Emp_Code FROM alcovedb_2024.Employee_Master "
-                  f"WHERE STATUS <> 'INACTIVE' "
-                  f"AND (HOD_ID {_COLL} IN ({lst}) OR Reporting_DOER_id {_COLL} IN ({lst})) "
-                  f"AND Emp_Code {_COLL} NOT IN ({lst}) "
-                  f"AND TRIM(COALESCE(Emp_Code,'')) <> ''", limit=2000)
-        found = set()
-        for r in rows:
-            try:
-                found.add(_code(r.get("Emp_Code")))
-            except ValueError:
-                pass
-        frontier = sorted(found - seen)
-        seen |= found
-    return sorted(seen)
+            "department": (r.get("Department") or "").strip(), "aliases": []}
 
 
 class Scope:
-    """What one asker may see. all_access=True only for ADMIN_PHONES."""
+    """What one asker may see (access.py). all_access: every employee and the
+    free-form data tools; otherwise exactly `codes`."""
 
-    def __init__(self, me, codes, all_access=False):
+    def __init__(self, me, codes, all_access=False, is_hod=False, is_rdoer=False,
+                 is_director=False, is_ea=False):
         self.me = me                    # person dict
         self.codes = set(codes)
         self.all_access = all_access
+        self.is_hod, self.is_rdoer = is_hod, is_rdoer
+        self.is_director, self.is_ea = is_director, is_ea
 
     def allows(self, code):
         return self.all_access or code in self.codes
 
+    @property
+    def role(self):
+        return access.role_label(self)
+
+
+def _codes_where(where):
+    rows = _q(f"SELECT Emp_Code FROM alcovedb_2024.Employee_Master WHERE UPPER(TRIM(COALESCE(STATUS,''))) <> 'INACTIVE' AND {where}",
+              limit=3000)
+    out = set()
+    for r in rows:
+        try:
+            out.add(_code(r.get("Emp_Code")))
+        except ValueError:
+            pass
+    return out
+
 
 def scope_for(person, phone):
+    """The EM Report's visible scope (APP.py _quality_visible_scope), one level:
+    self (+ own other codes) + HOD_ID = me + Reporting_DOER_id = me, and for a
+    director or EA every code of the director(s) and their doers."""
     digits = re.sub(r"\D", "", phone or "")
-    admin = digits in config.ADMIN_PHONES
-    return Scope(person, visible_codes(person["emp_code"]), all_access=admin)
+    mine = {person["emp_code"], *person.get("aliases", [])}
+    if access.is_full_access(mine, digits):
+        return Scope(person, mine, all_access=True)
+    lst = _in_list(mine)
+    hod_team = _codes_where(f"UPPER(TRIM(HOD_ID)) {_COLL} IN ({lst})") - mine
+    doers = _codes_where(f"UPPER(TRIM(Reporting_DOER_id)) {_COLL} IN ({lst})") - mine
+    dirs = set()
+    for c in mine:
+        dirs |= access.director_codes(c)
+    dir_team = _codes_where(f"UPPER(TRIM(Reporting_DOER_id)) {_COLL} IN ({_in_list(dirs)})") if dirs else set()
+    is_director = bool(mine & set(access.PC_DIRECTORS))
+    is_ea = bool(mine & set(access.PC_DIRECTOR_EAS))
+    return Scope(person, mine | hod_team | doers | dirs | dir_team, all_access=False,
+                 is_hod=bool(hod_team), is_rdoer=bool(doers), is_director=is_director, is_ea=is_ea)
 
 
 # ── people ──────────────────────────────────────────────────────────────────
 def team(scope):
-    if scope.all_access and len(scope.codes) <= 1:
+    if scope.all_access:
         return [{"emp_code": scope.me["emp_code"], "name": scope.me["name"],
-                 "note": "Admin number: ask about anyone by name or code."}]
-    rows = _q(f"SELECT Emp_Code, Person_Accountable AS name, Designation, Department "
-              f"FROM alcovedb_2024.Employee_Master WHERE Emp_Code IN ({_in_list(scope.codes)}) "
-              f"ORDER BY Person_Accountable", limit=2000)
-    return [{"emp_code": r["Emp_Code"].strip().upper(), "name": (r.get("name") or "").strip(),
-             "designation": r.get("Designation"), "department": r.get("Department"),
-             "is_you": r["Emp_Code"].strip().upper() == scope.me["emp_code"]} for r in rows]
+                 "note": "Full access: ask about any employee by name or code, or any data."}]
+    rows = _q(f"SELECT Emp_Code, Person_Accountable AS name, Designation, Department, HOD_ID, "
+              f"Reporting_DOER_id FROM alcovedb_2024.Employee_Master "
+              f"WHERE Emp_Code IN ({_in_list(scope.codes)}) AND {_ACTIVE} ORDER BY Person_Accountable", limit=3000)
+    mine = {scope.me["emp_code"], *scope.me.get("aliases", [])}
+    out = []
+    for r in rows:
+        code = r["Emp_Code"].strip().upper()
+        why = ("you" if code in mine else
+               "your team (HOD)" if (r.get("HOD_ID") or "").strip().upper() in mine else
+               "your doer" if (r.get("Reporting_DOER_id") or "").strip().upper() in mine else
+               "director's team")
+        out.append({"emp_code": code, "name": (r.get("name") or "").strip(),
+                    "designation": r.get("Designation"), "department": r.get("Department"), "why": why})
+    return out
 
 
 def resolve_people(scope, who):
@@ -200,10 +235,11 @@ def resolve_people(scope, who):
     who: 'me' | 'team' | an employee code | part of a name."""
     w = (who or "me").strip()
     if w.lower() in ("", "me", "self", "myself"):
-        return [scope.me["emp_code"]]
+        return sorted({scope.me["emp_code"], *scope.me.get("aliases", [])})
     if w.lower() in ("team", "my team", "all", "everyone"):
-        if scope.all_access and len(scope.codes) <= 1:
-            raise ScopeError("Name the person: an admin number has no team of its own.")
+        if scope.all_access:
+            raise ScopeError("Full access has no team of its own: name a person, a code, or use the "
+                             "data tools for a department or the whole company.")
         return sorted(scope.codes)
     up = w.upper()
     if _CODE_RE.match(up):
@@ -218,7 +254,7 @@ def resolve_people(scope, who):
     like = "%" + "%".join(name.split()) + "%"
     where = "" if scope.all_access else f"AND Emp_Code IN ({_in_list(scope.codes)})"
     rows = _q(f"SELECT Emp_Code, Person_Accountable AS name FROM alcovedb_2024.Employee_Master "
-              f"WHERE STATUS <> 'INACTIVE' AND Person_Accountable LIKE '{like}' {where}", limit=20)
+              f"WHERE UPPER(TRIM(COALESCE(STATUS,''))) <> 'INACTIVE' AND Person_Accountable LIKE '{like}' {where}", limit=20)
     codes = sorted({r["Emp_Code"].strip().upper() for r in rows if _CODE_RE.match(r["Emp_Code"].strip().upper())})
     if not codes:
         raise ScopeError(f"No one called '{name}' is you or reports to you."
@@ -446,3 +482,189 @@ def get_tasks(scope, who="me", period="today", status="all", source="all",
         ] + (["Pending also lists open delegations/tickets whose due date passed earlier."] if open_carry else []),
         **({"sources_failed": errors} if errors else {}),
     }
+
+
+# ── FMS pending (Master Pending & Complete dashboard, APP.py _pc_fetch_pending_db) ──
+# Every schema holding a `tasks` table is an FMS, except these (APP.py EXCLUDED_DBS).
+_FMS_EXCLUDED = {
+    "information_schema", "mysql", "performance_schema", "sys", "phpmyadmin", "bill_erp_data",
+    "alcove_checklist", "checklist_data", "alcove_milap_db", "alcovedb_2024", "curing",
+    "customer_handover_process", "customer_handover_process_triveni", "crm_2025", "fms_test",
+    "fmsgui_test", "fms_triveni_task", "fms_triveni_main", "fms_curve_task", "fms_curve_main",
+    "fms_curve_parallel", "new_material_creation_fms", "new_labour_creation_fms",
+    "labour_material_modification_merge_db1", "labour_material_modification_merge_db2",
+}
+_FMS_DOER_COLS = ("actual_emp_code", "actual_emp_id", "emp_code", "employee_code",
+                  "allocate_emp_code", "allocate_emp_id", "created_emp_id", "submit_emp_id")
+_FMS_POOL = {"fms_budget_new": "emp_code"}
+_FMS_NOT_TERMINAL = ("LOWER(`status`) NOT IN ('completed','done','cancelled','canceled','cancel',"
+                     "'rejected')")
+_FMS_WHERE = {"requisition_issue": _FMS_NOT_TERMINAL, "help_slip": _FMS_NOT_TERMINAL}
+_SAFE_IDENT = re.compile(r"^[A-Za-z0-9_]+$")
+_fms_cols_cache = {"at": 0.0, "cols": {}}
+
+
+def _fms_schema_ok(s):
+    s2 = (s or "").lower()
+    return bool(_SAFE_IDENT.match(s or "")) and not (
+        s2 in _FMS_EXCLUDED or "checklist" in s2 or "delegation" in s2 or s2.startswith("fms_con_"))
+
+
+def _fms_columns():
+    """{schema: {columns of its tasks table}}, cached for an hour. Direct
+    MySQL reads INFORMATION_SCHEMA in one query; the MCP server denies that
+    schema, so there it is search_objects('tasks') + describe_table each."""
+    if time.time() - _fms_cols_cache["at"] < 3600 and _fms_cols_cache["cols"]:
+        return _fms_cols_cache["cols"]
+    out = {}
+    if config.DATA_SOURCE != "mcp" and db_direct.configured() and time.time() >= _direct_down_until[0]:
+        try:
+            for r in db_direct.query("SELECT TABLE_SCHEMA AS s, COLUMN_NAME AS c FROM "
+                                     "INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'tasks'", limit=20000):
+                if _fms_schema_ok(r.get("s")):
+                    out.setdefault(r["s"], set()).add(r.get("c"))
+        except db_direct.DirectDBError:
+            out = {}
+    if not out:
+        hits = mcp_client.call_tool("search_objects", {"pattern": "tasks"}) or {}
+        dbs = sorted({h["database"] for h in hits.get("matches", [])
+                      if h.get("table", "").lower() == "tasks" and _fms_schema_ok(h.get("database"))})
+
+        def cols_of(db):
+            try:
+                d = mcp_client.call_tool("describe_table", {"database": db, "table": "tasks"}) or {}
+                return db, {c.get("name") for c in d.get("columns", [])}
+            except mcp_client.MCPError:
+                return db, set()
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(6) as ex:
+            out = {db: cols for db, cols in ex.map(cols_of, dbs) if cols}
+    _fms_cols_cache.update(at=time.time(), cols=out)
+    return out
+
+
+def _fms_branch(db, cols, codes):
+    if "task_id" not in cols or "status" not in cols:
+        return None
+    doer = next((c for c in _FMS_DOER_COLS if c in cols), None)
+    if not doer:
+        return None
+    pool = _FMS_POOL.get(db.lower())
+    lst = _in_list(codes)
+    match = f"UPPER(TRIM(`{doer}`)) {_COLL} IN ({lst})"
+    if pool and pool in cols and pool != doer:
+        match = "(" + match + " OR " + " OR ".join(
+            f"LOCATE('{c}', UPPER(COALESCE(`{pool}`,''))) > 0" for c in codes) + ")"
+    where = [_FMS_WHERE.get(db.lower(), "LOWER(`status`) = 'pending'"), match]
+    if "current_stage" in cols and db.lower() not in _FMS_WHERE:
+        where += ["COALESCE(`current_stage`,'') NOT IN ('Completed','Estimation')",
+                  "UPPER(TRIM(COALESCE(`current_stage`,''))) <> 'STOP'"]
+    if "is_view" in cols:
+        where.append("`is_view` = 1")
+    planned = "`planned_end_time`" if "planned_end_time" in cols else "NULL"
+    if planned != "NULL":
+        where.append(f"({planned} IS NULL OR {planned} >= '{EM_START:%Y-%m-%d}')")
+    name = next((f"`{c}`" for c in ("task_name", "task_details", "task") if c in cols), "NULL")
+    stage = "`current_stage`" if "current_stage" in cols else "NULL"
+    proj = "`project`" if "project" in cols else "NULL"
+    fms = "`fms_name`" if "fms_name" in cols else "NULL"
+    return (f"SELECT '{db}' AS db, {fms} {_COLL} AS fms, CAST(`task_id` AS CHAR) {_COLL} AS task_id, "
+            f"CAST({name} AS CHAR) {_COLL} AS task, CAST({stage} AS CHAR) {_COLL} AS stage, "
+            f"CAST({proj} AS CHAR) {_COLL} AS project, {planned} AS planned, "
+            f"UPPER(TRIM(`{doer}`)) {_COLL} AS emp FROM `{db}`.`tasks` WHERE {' AND '.join(where)}")
+
+
+def get_fms_pending(scope, who="me"):
+    """Open FMS workflow steps (Master Pending dashboard) for people in scope."""
+    codes = resolve_people(scope, who)
+    if len(codes) > 60:
+        raise ScopeError("Too many people for one FMS lookup: name a person or a smaller group.")
+    branches = [b for db, cols in sorted(_fms_columns().items()) if (b := _fms_branch(db, cols, codes))]
+    rows, errors = [], []
+    for i in range(0, len(branches), 25):          # one UNION per 25 schemas
+        try:
+            rows += _q(" UNION ALL ".join(branches[i:i + 25]), limit=2000)
+        except mcp_client.NotConnected:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            errors.append(str(exc)[:160])
+    names = names_for(sorted(set(codes) | {r.get("emp") for r in rows if _CODE_RE.match(r.get("emp") or "")}))
+    t_now = now()
+    items = []
+    for r in rows:
+        p = _d(r.get("planned"))
+        items.append({"person": names.get(r.get("emp"), r.get("emp")),
+                      "fms": r.get("fms") or r.get("db"), "db": r.get("db"), "task_id": r.get("task_id"),
+                      "task": (r.get("task") or "")[:120], "stage": r.get("stage"),
+                      "project": r.get("project"), "due": _fmt(p),
+                      "state": "overdue" if p and p < t_now else "upcoming", "_p": p})
+    items.sort(key=lambda x: (x["person"] or "", x["_p"] or datetime.max))
+    by = {}
+    for x in items:
+        s = by.setdefault(x["person"], {"name": x["person"], "pending": 0, "overdue": 0})
+        s["pending"] += 1
+        s["overdue"] += x["state"] == "overdue"
+    for x in items:
+        x.pop("_p")
+    return {"as_of": t_now.strftime("%d %b %Y %H:%M"), "people": [names.get(c, c) for c in codes],
+            "summary_by_person": list(by.values()), "steps": items[:80],
+            "steps_not_listed": max(0, len(items) - 80),
+            "notes": ["Open FMS steps as on the Master Pending dashboard (status Pending, not "
+                      "stopped or cancelled, due on or after 1 Apr 2026)."],
+            **({"sources_failed": errors} if errors else {})}
+
+
+# ── EM score (APP.py _em_pct: WND % = -(pending/total), on-time % = -(delayed/done)) ──
+def get_em_score(scope, who="me", weeks=1):
+    """Weekly WND scores for finished weeks (Mon–Sun), from Checklist,
+    Delegation and Support Tickets, plus any score the management entered
+    (em_report_score) which replaces both values for that week."""
+    codes = resolve_people(scope, who)
+    weeks = max(1, min(int(weeks or 1), 8))
+    today = now().date()
+    this_mon = today - timedelta(days=today.weekday())
+    names = names_for(codes)
+    out = []
+    for k in range(weeks, 0, -1):
+        a = this_mon - timedelta(days=7 * k)
+        b = a + timedelta(days=6)
+        rows, errors = [], []
+        for s, fn in (("checklist", lambda: _checklist(codes, a, b)),
+                      ("delegation", lambda: _delegation(codes, a, b, False)),
+                      ("ticket", lambda: _tickets(codes, a, b, False))):
+            try:
+                rows += fn()
+            except mcp_client.NotConnected:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{s}: {str(exc)[:120]}")
+        per = {}
+        for t in rows:
+            p = per.setdefault(t["emp"], {"total": 0, "done": 0, "delayed": 0})
+            p["total"] += 1
+            p["done"] += t["done"]
+            p["delayed"] += bool(t["done"] and t["late"])
+        week = {"week": f"{a:%d %b} – {b:%d %b %Y}", "people": []}
+        for c in codes:
+            p = per.get(c, {"total": 0, "done": 0, "delayed": 0})
+            pending = p["total"] - p["done"]
+            week["people"].append({
+                "name": names.get(c, c), "emp_code": c, **p, "pending": pending,
+                "wnd_pct": round(-100 * pending / p["total"], 1) if p["total"] else None,
+                "wnd_on_time_pct": round(-100 * p["delayed"] / p["done"], 1) if p["done"] else None})
+        if errors:
+            week["sources_failed"] = errors
+        out.append(week)
+    try:
+        fy_start = date(today.year if today.month >= 4 else today.year - 1, 4, 1)
+        manual = _q(f"SELECT emp_code, week_num, score, remarks FROM alcovedb_2024.em_report_score "
+                    f"WHERE emp_code IN ({_in_list(codes)}) AND fy_year = {fy_start.year} "
+                    f"ORDER BY week_num DESC", limit=50)
+    except mcp_client.NotConnected:
+        raise
+    except Exception:  # noqa: BLE001 - optional
+        manual = []
+    return {"weeks": out, **({"scores_entered_by_management": manual} if manual else {}),
+            "notes": ["WND % = -(pending ÷ total); WND on-time % = -(delayed ÷ done); 0 is best.",
+                      "Counted from Checklist, Delegation and Support Tickets only. The official EM "
+                      "Report also adds FMS steps, MOM, PMS and Group D, so its figure can differ."]}

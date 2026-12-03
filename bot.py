@@ -4,11 +4,12 @@ One inbound WhatsApp message → (maybe) one answer.
   1. Skip what is not a live, one-to-one message from someone else: our own
      messages, groups, history sync, edits/deletes, and anything already
      handled (waKey is claimed once in store.messages_log).
-  2. Identify the sender by their number (tasks.identify). Unknown numbers
-     get silence by default: this is a real person's WhatsApp.
+  2. Identify the sender by their number (tasks.identify). Numbers not in
+     Employee_Master, and INACTIVE employees, are ignored, tag or not.
   3. Voice note → transcript (voice.transcribe). Other media → ignored.
   4. Claude answers in the sender's language, or decides to stay silent.
-  5. Send the text; for a voice question also a spoken voice note.
+  5. Send the text, a PDF / portal attachments if any, and for a voice question also a
+     spoken voice note.
 """
 
 import logging
@@ -29,8 +30,6 @@ log = logging.getLogger("bot")
 
 NOT_CONNECTED_MSG = ("The task system is not connected right now, so I can't check tasks. "
                      "Please try again later.")
-UNKNOWN_MSG = ("Sorry, this number isn't linked to an active Alcove employee, so I can't share "
-               "task details.")
 AMBIGUOUS_MSG = ("This number is registered to more than one employee, so I can't tell who you "
                  "are. Please ask the Systems team to correct it.")
 
@@ -140,13 +139,9 @@ def _answer(msg, wa_key, phone, kind, invoked):
         store.finish_message(wa_key, outcome="silent", detail="MCP not connected")
         return
     if not person:
-        if invoked:
-            return _say(to, wa_key, UNKNOWN_MSG, "unknown number")
-        if config.REPLY_TO_UNKNOWN:
-            whatsapp.send_text(to, UNKNOWN_MSG, f"ea-{wa_key}", reply_to=wa_key)
-            store.finish_message(wa_key, outcome="replied", reply=UNKNOWN_MSG, detail="unknown number")
-        else:
-            store.finish_message(wa_key, outcome="silent", detail="unknown number")
+        # Not an active employee (unknown number, or the person is INACTIVE):
+        # ignored, even with the tag (owner, 03-Dec-2026).
+        store.finish_message(wa_key, outcome="silent", detail="not an active employee")
         return
     if person.get("ambiguous"):
         if invoked:
@@ -189,6 +184,21 @@ def _answer(msg, wa_key, phone, kind, invoked):
 
     whatsapp.send_text(to, ans.text, f"ea-{wa_key}", reply_to=wa_key)
     detail = f"lang {ans.language}"
+    if ans.pdf:
+        data, fname = ans.pdf
+        try:
+            whatsapp.send_document(to, data, fname, f"ea-pdf-{wa_key}")
+            detail += f", PDF {fname} sent"
+        except Exception as exc:  # noqa: BLE001 - the text answer already went
+            log.warning("PDF send failed: %s", exc)
+            detail += f", PDF failed: {str(exc)[:120]}"
+    for i, (data, fname, mime) in enumerate(ans.files):
+        try:
+            whatsapp.send_document(to, data, fname, f"ea-file{i}-{wa_key}", mime=mime)
+            detail += f", file {fname} sent"
+        except Exception as exc:  # noqa: BLE001
+            log.warning("attachment send failed: %s", exc)
+            detail += f", file {fname} failed: {str(exc)[:80]}"
     if kind == "voice" and config.VOICE_REPLY:
         try:
             audio = voice.speak(ans.spoken_text or ans.text.replace("*", ""), ans.language)

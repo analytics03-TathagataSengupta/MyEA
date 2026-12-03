@@ -120,6 +120,16 @@ def send_text(to, text, idem_key, reply_to=None):
     return _send(body, idem_key)
 
 
+def send_document(to, data, file_name, idem_key, caption="", mime="application/pdf", reply_to=None):
+    body = {"to": to, "type": "document", "text": caption or None,
+            "media": {"base64": base64.b64encode(data).decode(), "mimeType": mime, "fileName": file_name}}
+    if not caption:
+        body.pop("text")
+    if reply_to:
+        body["replyToWaKey"] = reply_to
+    return _send(body, idem_key)
+
+
 def send_voice(to, audio_bytes, idem_key, mime="audio/ogg; codecs=opus", reply_to=None):
     body = {"to": to, "type": "voice",
             "media": {"base64": base64.b64encode(audio_bytes).decode(), "mimeType": mime}}

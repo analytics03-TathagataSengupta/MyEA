@@ -23,6 +23,7 @@ language) but sends nothing. Only messages containing <strong>{{ config_tag }}</
       <span class="pill mute">Silent</span><p class="muted">The bot would not answer: {{ result.reason }}</p>
     {% else %}
       <span class="pill ok">{{ result.language }}</span>
+      {% if result.files %}<span class="pill">attached: {{ result.files|join(", ") }}</span>{% endif %}
       <div class="answer" style="margin-top:8px">{{ result.text }}</div>
     {% endif %}
   {% endif %}

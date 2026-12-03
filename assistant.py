@@ -5,7 +5,13 @@ own language: English, Hindi, Bengali, Hinglish or Benglish.
 
 The tools never take an employee scope from the model. The Scope object
 is built in bot.py from the sender's WhatsApp number and closed over here,
-so a prompt cannot widen what is read.
+so a prompt cannot widen what is read. Which tools are offered at all also
+depends on it: the free-form data tools (every intrasite schema incl.
+logging and sales booking, and the HighRise ERP) exist only for full-access
+askers (access.py); everyone else gets the fixed, scoped tools.
+
+make_pdf turns an answer into an Alcove-branded PDF that bot.py sends as a
+WhatsApp document.
 
 The linked number is a person's own WhatsApp, so the model must also decide
 when NOT to answer: anything that is not a question about work tasks gets
@@ -14,15 +20,19 @@ stay_silent and the owner replies themselves.
 
 import json
 import logging
+import re
 
 import anthropic
 
+import attachments
 import config
+import mcp_client
+import pdf_report
 import tasks
 
 log = logging.getLogger("assistant")
 _client = None
-MAX_STEPS = 6
+MAX_STEPS = 10
 LANGS = ["en", "hi", "bn", "hinglish", "benglish"]
 
 SYSTEM = """You are the Executive Assistant on an Alcove Realty (Kolkata) employee's WhatsApp number. \
@@ -30,14 +40,34 @@ Colleagues message this number; you answer their questions about THEIR work task
 which read the company's task systems live.
 
 WHAT YOU ANSWER
-- Questions about tasks: what is pending, overdue, due today/tomorrow/this week, what was done or \
-delayed, a colleague's or the team's tasks, a quick EM-style count. Use get_tasks; use list_people \
-to see who the asker can ask about.
+- Questions about work: what is pending, overdue, due today/tomorrow/this week, what was done or \
+delayed, a colleague's or the team's tasks (get_tasks: Checklist, Delegation, Support Tickets), \
+open FMS workflow steps (get_fms_pending), the weekly EM / WND score (get_em_score). Use \
+list_people to see who the asker can ask about.
 - "Who are you / what can you do": one short line, then answer.
-- The asker can see only their own tasks and those of people reporting to them. If a tool says \
-someone is out of scope, say so politely; never guess or invent data.
-- Sources covered: Checklist, Delegation, Support Tickets. FMS workflow steps are not covered yet: \
-for those, point them to the EM Report / Master Pending Dashboard on Together We Can.
+- ACCESS follows the EM Report and is given in the context line as the asker's role. Without full \
+access the asker sees only themselves and the people listed by list_people (HOD: their team; \
+reporting doer: their doers; EA: their director's team). Logging, the Sales Booking dashboard, \
+HighRise ERP and free-form data questions are for full-access askers only: for anyone else say \
+politely that this needs full access. If a tool says someone is out of scope, say so; never \
+guess or invent data.
+- Full-access askers also have the data tools (data_search, data_describe, data_query, \
+highrise_search, highrise_describe, highrise_query): read-only SQL over every intrasite schema \
+(Process Sheet dashboards, FMS flow and annexure, quality, sales booking, logging, …) and the \
+HighRise ERP. Look up table and column names first, keep queries small (LIMIT), and state which \
+table you used. Table guide: alcove_sales.sales_booking_master (Sangam) and \
+sales_booking_master_triveni (Triveni), active = cancelled_at IS NULL; logging.activity_log; \
+alcovedb_2024.fms_definition / fms_step / fms_step_annexure (FMS flow and annexure); \
+alcovedb_2024.em_report_score / em_report_commitments / quality_commitments; Process Sheet = \
+gate_in_out.gate_in_out, rfi.rfi, requisition_issue.tasks, curing.Curing, qsh.qsh; Process \
+Change Request = process_change_request_form.tasks; each FMS schema has tasks + task_updates.
+- ATTACHMENTS: files uploaded on the portals. For a task the asker may see, call task_attachments \
+(source + id from get_tasks / get_fms_pending), then send_attachment for the files they want; a web \
+link is shared as text. Full-access askers may also send any portal file path found with the data \
+tools (portal: intrasite, milaap, construction_erp, document_control, exec).
+- PDF: when the asker asks for a PDF / report / document, or the answer is a long list, call \
+make_pdf with the full data (the PDF is in English), then reply with a one-line summary in \
+their language saying the PDF is attached.
 
 WHEN TO STAY SILENT (call stay_silent, write nothing)
 - Anything that is not about their work tasks: personal chat, greetings with no question, \
@@ -90,6 +120,99 @@ TOOLS = [
         "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
     {
+        "name": "get_fms_pending",
+        "description": (
+            "Open FMS workflow steps (the Master Pending dashboard) for the asker or people they may "
+            "see: FMS name, task, current stage, project, due time, overdue or upcoming."),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "who": {"type": "string", "description": "'me' (default), 'team', an employee code, or part of a name."},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "get_em_score",
+        "description": (
+            "Weekly EM (WND) scores for finished Monday–Sunday weeks: WND % = -(pending/total), "
+            "WND on-time % = -(delayed/done), 0 is best; from Checklist, Delegation and Support Tickets."),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "who": {"type": "string", "description": "'me' (default), 'team', an employee code, or part of a name."},
+                "weeks": {"type": "integer", "minimum": 1, "maximum": 8, "description": "How many recent finished weeks (default 1 = last week)."},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "task_attachments",
+        "description": (
+            "List the files attached to one task the asker may see (uploaded on the portal): "
+            "returns paths (and plain web links). Then send_attachment sends a file."),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "enum": ["ticket", "delegation", "fms"]},
+                "task_id": {"type": "string", "description": "The id from get_tasks / get_fms_pending."},
+                "fms_db": {"type": "string", "description": "For source=fms: the 'db' value from get_fms_pending."},
+            },
+            "required": ["source", "task_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "send_attachment",
+        "description": (
+            "Send one portal attachment to the asker as a WhatsApp document, with your reply. Use a "
+            "path from task_attachments (or, with full access, any path found in the data). "
+            "At most 5 per turn."),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "portal": {"type": "string", "description": "Default intrasite. Others: milaap, construction_erp, document_control, exec (full access)."},
+            },
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "make_pdf",
+        "description": (
+            "Build an Alcove-branded PDF (A4, English) that is sent to the asker as a WhatsApp document "
+            "together with your reply. Put the full data in it; one PDF per turn."),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string"},
+                "subtitle": {"type": "string", "description": "e.g. the period and who it covers."},
+                "file_name": {"type": "string", "description": "Short, no spaces, ends in .pdf"},
+                "sections": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "heading": {"type": "string"},
+                            "text": {"type": "string"},
+                            "table": {
+                                "type": "object",
+                                "properties": {
+                                    "columns": {"type": "array", "items": {"type": "string"}},
+                                    "rows": {"type": "array", "items": {"type": "array", "items": {"type": ["string", "number", "null"]}}},
+                                },
+                                "required": ["columns", "rows"],
+                            },
+                        },
+                    },
+                },
+            },
+            "required": ["title", "sections"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "reply",
         "description": "Send the answer to the asker on WhatsApp. Ends the turn.",
         "input_schema": {
@@ -116,10 +239,53 @@ TOOLS = [
 ]
 
 
+# Full access only (access.py): free-form, read-only, through alcove_mcp_server
+# so its own guard, redaction and audit apply. Never offered to anyone else.
+_SQL_PROPS = {
+    "sql": {"type": "string", "description": "One read-only SELECT (no comments, no ';')."},
+    "database": {"type": "string", "description": "Schema / database the query runs in."},
+    "limit": {"type": "integer", "minimum": 1, "maximum": 2000},
+}
+FULL_TOOLS = [
+    {"name": "data_search", "description": "Find intrasite tables and columns whose names contain a word.",
+     "input_schema": {"type": "object", "properties": {"pattern": {"type": "string"}}, "required": ["pattern"],
+                      "additionalProperties": False}},
+    {"name": "data_describe", "description": "Columns of one intrasite table.",
+     "input_schema": {"type": "object", "properties": {"database": {"type": "string"}, "table": {"type": "string"}},
+                      "required": ["database", "table"], "additionalProperties": False}},
+    {"name": "data_query", "description": "Read-only SQL (MySQL) over any intrasite schema, incl. logging and alcove_sales.",
+     "input_schema": {"type": "object", "properties": _SQL_PROPS, "required": ["sql", "database"],
+                      "additionalProperties": False}},
+    {"name": "highrise_search", "description": "Find HighRise ERP tables and columns whose names contain a word.",
+     "input_schema": {"type": "object", "properties": {"pattern": {"type": "string"}}, "required": ["pattern"],
+                      "additionalProperties": False}},
+    {"name": "highrise_describe", "description": "Columns of one HighRise ERP table (schema.table).",
+     "input_schema": {"type": "object", "properties": {"database": {"type": "string"}, "table": {"type": "string"}},
+                      "required": ["database", "table"], "additionalProperties": False}},
+    {"name": "highrise_query", "description": "Read-only SQL (SQL Server) over the HighRise ERP.",
+     "input_schema": {"type": "object", "properties": _SQL_PROPS, "required": ["sql", "database"],
+                      "additionalProperties": False}},
+]
+_FULL_MCP = {"data_search": "search_objects", "data_describe": "describe_table", "data_query": "run_query",
+             "highrise_search": "highrise_search_objects", "highrise_describe": "highrise_describe_table",
+             "highrise_query": "highrise_query"}
+_TOOL_ORDER = [t["name"] for t in TOOLS]
+
+
+def tools_for(scope):
+    if not scope.all_access:
+        return TOOLS
+    # Data tools before reply/stay_silent so the tool list stays a stable prefix for caching.
+    i = _TOOL_ORDER.index("make_pdf")
+    return TOOLS[:i] + FULL_TOOLS + TOOLS[i:]
+
+
 class Answer:
     def __init__(self, text=None, language="en", spoken_text=None, silent=False, reason=""):
         self.text, self.language, self.spoken_text = text, language, spoken_text
         self.silent, self.reason = silent, reason
+        self.pdf = None            # (bytes, file_name) when make_pdf ran
+        self.files = []            # [(bytes, file_name, mime)] portal attachments to send
 
 
 def _anthropic():
@@ -129,7 +295,47 @@ def _anthropic():
     return _client
 
 
-def _run_tool(scope, name, args):
+def _pdf_name(name, title):
+    base = re.sub(r"[^A-Za-z0-9_-]+", "_", (name or title or "Alcove_report").rsplit(".pdf", 1)[0]).strip("_")
+    return (base[:60] or "Alcove_report") + ".pdf"
+
+
+def _run_tool(scope, name, args, state):
+    if name == "make_pdf":
+        data = pdf_report.build(args.get("title") or "Alcove report", args.get("subtitle") or "",
+                                args.get("sections") or [],
+                                prepared_for=f"{scope.me['name']} ({scope.me['emp_code']})")
+        state["pdf"] = (data, _pdf_name(args.get("file_name"), args.get("title")))
+        return {"ok": True, "file_name": state["pdf"][1], "size_bytes": len(data),
+                "note": "The PDF will be sent with your reply."}
+    if name == "task_attachments":
+        files = attachments.task_attachments(scope, args.get("source"), args.get("task_id"), args.get("fms_db"))
+        state["allowed_files"].update((f.get("portal"), f.get("path")) for f in files if f.get("path"))
+        return {"files": files} if files else {"files": [], "note": "No attachment on this task."}
+    if name == "send_attachment":
+        portal = (args.get("portal") or "intrasite").lower()
+        path = (args.get("path") or "").strip()
+        if not scope.all_access and (portal, path) not in state["allowed_files"]:
+            raise tasks.ScopeError("List the task's files with task_attachments first; only those "
+                                   "can be sent.")
+        if len(state["files"]) >= 5:
+            raise tasks.ScopeError("At most 5 files per answer.")
+        data, fname, mime = attachments.fetch(portal, path)
+        state["files"].append((data, fname, mime))
+        return {"ok": True, "file_name": fname, "size_bytes": len(data),
+                "note": "The file will be sent with your reply."}
+    if name in _FULL_MCP:
+        if not scope.all_access:            # never offered, but never trusted either
+            raise tasks.ScopeError("This needs full access.")
+        a = dict(args)
+        if name in ("data_query", "highrise_query"):
+            a["limit"] = min(int(a.get("limit") or 200), 2000)
+            a["format"] = "json"
+        return mcp_client.call_tool(_FULL_MCP[name], a)
+    if name == "get_fms_pending":
+        return tasks.get_fms_pending(scope, who=args.get("who") or "me")
+    if name == "get_em_score":
+        return tasks.get_em_score(scope, who=args.get("who") or "me", weeks=args.get("weeks") or 1)
     if name == "get_tasks":
         return tasks.get_tasks(scope, who=args.get("who") or "me", period=args.get("period") or "today",
                                status=args.get("status") or "all", source=args.get("source") or "all",
@@ -151,20 +357,28 @@ def answer(scope, message_text, history, was_voice=False, invoked=False):
     t_now = tasks.now()
     context = (
         f"Asker: {me['name']} ({me['emp_code']}), {me.get('designation') or ''}, "
-        f"{me.get('department') or ''}. People they may ask about: "
-        f"{'anyone (admin number)' if scope.all_access else len(scope.codes)}. "
+        f"{me.get('department') or ''}. Role: {scope.role}. People they may ask about: "
+        f"{'anyone' if scope.all_access else len(scope.codes)}. "
         f"Now: {t_now:%A %d %b %Y, %H:%M} (Kolkata). "
         f"The question arrived as a {'voice note (transcript below)' if was_voice else 'text message'}."
         + (f" {INVOKED_NOTE}" if invoked else "")
     )
     messages = list(history) + [{"role": "user", "content": f"[{context}]\n\n{message_text}"}]
+    tools = tools_for(scope)
+    state = {"pdf": None, "files": [], "allowed_files": set()}
+
+    def done(ans):
+        if not ans.silent:
+            ans.pdf = state["pdf"]
+            ans.files = state["files"]
+        return ans
 
     for _ in range(MAX_STEPS):
         resp = _anthropic().beta.messages.create(
             model=config.CLAUDE_MODEL,
             max_tokens=16000,
             system=SYSTEM,
-            tools=TOOLS,
+            tools=tools,
             messages=messages,
             output_config={"effort": config.CLAUDE_EFFORT},
             cache_control={"type": "ephemeral"},
@@ -173,8 +387,8 @@ def answer(scope, message_text, history, was_voice=False, invoked=False):
         )
         if resp.stop_reason == "refusal":
             if invoked:
-                return Answer(text="Sorry, I can't help with that. Ask me about your tasks, "
-                                   "e.g. \"#Alcove what is pending today?\"")
+                return done(Answer(text="Sorry, I can't help with that. Ask me about your tasks, "
+                                        "e.g. \"#Alcove what is pending today?\""))
             return Answer(silent=True, reason="model declined")
         if resp.stop_reason == "pause_turn":
             messages.append({"role": "assistant", "content": resp.content})
@@ -198,21 +412,22 @@ def answer(scope, message_text, history, was_voice=False, invoked=False):
             if not text:
                 return Answer(silent=True, reason="empty reply")
             lang = inp.get("language") if inp.get("language") in LANGS else "en"
-            return Answer(text=text, language=lang, spoken_text=(inp.get("spoken_text") or "").strip() or None)
+            return done(Answer(text=text, language=lang,
+                               spoken_text=(inp.get("spoken_text") or "").strip() or None))
 
         if not calls:
             # Ended in plain text without calling reply: use that text.
             text = "".join(b.text for b in resp.content if b.type == "text").strip()
-            return Answer(text=text) if text else Answer(silent=True, reason="no answer")
+            return done(Answer(text=text)) if text else Answer(silent=True, reason="no answer")
 
         messages.append({"role": "assistant", "content": resp.content})
         results = []
         for c in calls:
             try:
-                out = _run_tool(scope, c.name, c.input or {})
+                out = _run_tool(scope, c.name, c.input or {}, state)
                 results.append({"type": "tool_result", "tool_use_id": c.id,
-                                "content": json.dumps(out, default=str, ensure_ascii=False)})
-            except tasks.ScopeError as exc:
+                                "content": json.dumps(out, default=str, ensure_ascii=False)[:60000]})
+            except (tasks.ScopeError, mcp_client.MCPError, attachments.AttachmentError) as exc:
                 results.append({"type": "tool_result", "tool_use_id": c.id, "is_error": True,
                                 "content": str(exc)})
             except Exception as exc:  # noqa: BLE001 - the model explains the failure

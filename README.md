@@ -35,31 +35,52 @@ Change the tag with `TRIGGER_TAG`.
 
 ## Who sees what
 
+Access follows the EM Report (`access.py`, copied from `New Intrasite V2/APP.py`).
+
 * **The asker is identified by their WhatsApp number only.** The bot matches
-  the number to one active employee in `Employee_Master` (`Whatsapp`, else
+  the number to one employee in `Employee_Master` (`Whatsapp`, else
   `Contact_number`), or to an override set on the dashboard. Nothing the
   person writes can change who they are.
-* **Each asker sees only themselves and the people reporting to them.**
-  "Reporting to them" follows `HOD_ID` and `Reporting_DOER_id`, up to 5
-  levels down. This is the same walk the MCP server uses
-  (`alcove_mcp_server/db.py: visible_emp_codes`). Phones listed in
-  `ADMIN_PHONES` can ask about anyone.
+* **Numbers not in `Employee_Master`, and INACTIVE employees, are ignored**:
+  no reply, even with the tag.
 * **Groups are never answered**, even with the tag.
+
+| Who | Sees | Tools |
+|---|---|---|
+| Full access: AR000623, AR000773, AR002251, AR002252, AR000979, AR002219, AR001982, AR002183 (Pamela Nath); `FULL_ACCESS_CODES`, `ADMIN_PHONES` | Every employee and every source | Everything below, plus read-only SQL over every intrasite schema (incl. **logging** and **Sales Booking**, Process Sheet, FMS flow and annexure, quality) and the **HighRise ERP**, through alcove_mcp_server; any portal attachment |
+| EA (Heena Khan, Amrita Mohanty, Divya Iyer, Jhuma Saha) | Self, their director's codes and the director's doers | Scoped tools |
+| Reporting doer | Self and their doers (`Reporting_DOER_id`) | Scoped tools |
+| HOD | Self and their team (`HOD_ID`) | Scoped tools |
+| Everyone else | Self | Scoped tools |
+
+Scoped tools: tasks (Checklist, Delegation, Tickets), FMS pending steps, the
+weekly EM (WND) score, attachments of those tasks, and PDF reports. Logging
+and Sales Booking are reachable only through the full-access tools, which are
+not even offered to anyone else.
 
 ## What it reads
 
-The three core sources of the EM Report, with the definitions used in
-`New Intrasite V2/APP.py`:
-
-| Source | Table | Done / late rule |
+| Source | Table | Rule |
 |---|---|---|
 | Checklist | `alcove_checklist.checklist_data` | `Action` is `On Time` or `Delayed`. Empty means not done. |
 | Delegation | `alcovedb_2024.delegation_tasks` | Uses the latest row per `task_id`; `Cancel` rows are dropped. Planned date is the latest of the 1st, 2nd and 3rd target dates. A revised task counts as delayed. |
 | Support tickets | `alcovedb_2024.support_tickets` | Counted against the solver. Late means late against the current agreed date. |
+| FMS pending | `<each FMS schema>.tasks` | The Master Pending dashboard's rules: status Pending, not Completed / Estimation / STOP, `is_view = 1`, due from 1 Apr 2026. FMS schemas are found once an hour. |
+| EM score | the three above, per finished Mon–Sun week | WND % = −(pending ÷ total), on-time % = −(delayed ÷ done); a score entered in `em_report_score` is shown too. The official EM Report also adds FMS, MOM, PMS and Group D. |
 
-FMS workflow steps aren't covered. Mirroring the EM Report's FMS discovery
-would mean about 40 schema queries per question; the bot sends people to the
-EM Report or the Master Pending Dashboard for those instead.
+### Attachments and PDFs
+
+* **Portal attachments** are read straight from each portal's S3 bucket
+  (`attachments.py`). The portals are Intrasite, Milaap, Construction ERP,
+  Document Control and Exec, set by `ATTACH_PORTALS` and `<PORTAL>_S3_BUCKET` /
+  `_S3_PREFIX` / `_AWS_REGION` / `_AWS_ACCESS_KEY_ID` / `_AWS_SECRET_ACCESS_KEY`.
+* **Who can get which files:** scoped askers get only the files of a task
+  they may see. Full access can get any file. Files over 15 MB are not sent.
+* **Buckets left out by default:** HRMS (KYC and pay documents) and Alcove
+  Chat (private chats).
+* **PDF reports:** the bot can turn any answer into an Alcove-branded A4 PDF
+  (`pdf_report.py`) and send it as a WhatsApp document. The PDF text is in
+  English.
 
 ### Two data paths
 
@@ -153,7 +174,10 @@ The app now handles all of this itself (`config.BASE_PATH`,
 | `worker.py` | Gateway event poller (cursor stored; one per machine) |
 | `bot.py` | One message → identify → transcribe → answer → send |
 | `assistant.py` | Claude tool loop, language and silence rules |
-| `tasks.py` | Identity, scope and the task queries |
+| `tasks.py` | Identity, scope, task / FMS / EM queries |
+| `access.py` | Access tiers: full-access list, directors and EAs |
+| `attachments.py` | Portal files from S3, with the task-scope check |
+| `pdf_report.py` | Branded PDF reports (fonts in `fonts/`) |
 | `db_direct.py` | Read-only MySQL |
 | `mcp_client.py` | alcove_mcp_server OAuth + MCP calls |
 | `whatsapp.py` | Gateway v1 client |

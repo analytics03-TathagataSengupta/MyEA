@@ -79,8 +79,13 @@ OPENAI_TTS_VOICE = _env("OPENAI_TTS_VOICE", "alloy")
 VOICE_REPLY = _flag("VOICE_REPLY", "1")          # answer a voice note with a voice note too
 
 # ── Who the bot answers ───────────────────────────────────────────────────
-# Phones (country code, digits only, comma-separated) that may ask about ANY
-# employee. Everyone else sees only themselves and the people reporting to them.
+# Full access: every employee and every data source (incl. HighRise, logging,
+# sales booking). Owner's list, 03-Dec-2026; AR002183 is Pamela Nath (EA to
+# Yashaswi Shroff). Everyone else follows the EM Report's scope (access.py).
+FULL_ACCESS_CODES = {c.strip().upper() for c in _env(
+    "FULL_ACCESS_CODES",
+    "AR000623,AR000773,AR002251,AR002252,AR000979,AR002219,AR001982,AR002183").split(",") if c.strip()}
+# Phones (country code, digits only, comma-separated) with full access too.
 ADMIN_PHONES = {p.strip().lstrip("+") for p in _env("ADMIN_PHONES").split(",") if p.strip()}
 # Only messages carrying this tag reach the bot (case-insensitive). Anything
 # else on the number is the owner's own chat: not answered, not logged, never
@@ -93,6 +98,20 @@ VOICE_AFTER_TAG_MIN = int(_env("VOICE_AFTER_TAG_MIN", "5") or 0)
 REPLY_TO_UNKNOWN = _flag("REPLY_TO_UNKNOWN", "0")
 HISTORY_TURNS = int(_env("HISTORY_TURNS", "6"))   # prior exchanges kept per chat
 HISTORY_MAX_AGE_MIN = int(_env("HISTORY_MAX_AGE_MIN", "120"))
+
+# ── Portal attachments (attachments.py): read-only S3 access per portal ────
+# HRMS and Alcove Chat are deliberately not in the default list (KYC / pay
+# documents and private chats); add them only on purpose.
+ATTACH_PORTALS = [p.strip().lower() for p in _env(
+    "ATTACH_PORTALS", "intrasite,milaap,construction_erp,document_control,exec").split(",") if p.strip()]
+PORTALS = {}
+for _p in ATTACH_PORTALS:
+    _u = _p.upper()
+    if _env(f"{_u}_S3_BUCKET"):
+        PORTALS[_p] = {"bucket": _env(f"{_u}_S3_BUCKET"), "prefix": _env(f"{_u}_S3_PREFIX"),
+                       "region": _env(f"{_u}_AWS_REGION"),
+                       "key_id": _env(f"{_u}_AWS_ACCESS_KEY_ID"),
+                       "secret": _env(f"{_u}_AWS_SECRET_ACCESS_KEY")}
 
 # ── Web app ───────────────────────────────────────────────────────────────
 # Path prefix when served under the Employee Deploy Platform
