@@ -60,8 +60,14 @@
     <p style="font-size:22px;margin:4px 0">{{ counts.get('replied', 0) }} <span class="muted">answered</span></p>
     <p class="muted">{{ counts.get('silent', 0) }} left to you (not a task question / unknown number)
       · {{ counts.get('ignored', 0) }} ignored (media) · {{ counts.get('error', 0) }} errors</p>
-    <p class="muted">Trigger: messages containing <strong>{{ cfg.TRIGGER_TAG or "(none: every message)" }}</strong>;
+    {% if cfg.TRIGGER_TAG %}
+    <p class="muted">Trigger: messages containing <strong>{{ cfg.TRIGGER_TAG }}</strong>;
       voice notes within {{ cfg.VOICE_AFTER_TAG_MIN }} min of a tagged text. Everything else is not logged.</p>
+    {% else %}
+    <p class="muted">Trigger: <strong>none</strong>. Every private message from an active employee is
+      considered; the bot answers work questions and stays silent on the rest. Unknown numbers,
+      inactive employees and groups are ignored and not logged.</p>
+    {% endif %}
     <p class="muted">Languages: English, Hindi, Bengali, Hinglish, Benglish · text and voice notes
       {% if cfg.VOICE_REPLY %}(voice questions get a voice answer too){% endif %}</p>
   </div>
