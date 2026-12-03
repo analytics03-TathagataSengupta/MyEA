@@ -155,12 +155,17 @@ def _answer(msg, wa_key, phone, kind, invoked):
     # The question as text.
     if kind == "voice":
         if not config.OPENAI_API_KEY:
+            if not invoked:      # no tag: could be personal; leave it to the owner
+                return store.finish_message(wa_key, outcome="silent", detail="voice note, no OPENAI_API_KEY")
             return _say(to, wa_key, NO_VOICE_MSG, "voice note, no OPENAI_API_KEY")
         audio, mime = whatsapp.download_media(msg)
         try:
             text = voice.transcribe(audio, mime)
         except Exception as exc:  # noqa: BLE001 - bad key, quota, unreadable audio
             log.warning("transcription failed: %s", exc)
+            if not invoked:
+                return store.finish_message(wa_key, outcome="silent",
+                                            detail=f"transcription failed: {str(exc)[:150]}")
             return _say(to, wa_key, NO_VOICE_MSG, f"transcription failed: {str(exc)[:150]}")
     else:
         text = strip_tag(msg.get("text") or "")
