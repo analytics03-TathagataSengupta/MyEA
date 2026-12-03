@@ -853,6 +853,571 @@ def _exec_handover(p, actor, phone):
             f"{done['ticket']} ticket(s). Both have been informed.")
 
 
+# ═══════════════════════════════════════════════════════════════════════════
+#  COMPLETIONS  (owner, 03-Dec-2026: every operation from WhatsApp; the
+#  full-access list may do it for anyone, everyone else as the portal allows)
+# ═══════════════════════════════════════════════════════════════════════════
+def _id_ok(x, what):
+    x = str(x or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_\-]{1,40}", x):
+        raise tasks.ScopeError(f"Give the {what} exactly as the task list shows it.")
+    return x
+
+
+def _read_one(sql, params):
+    """A fresh read on the write connection (the row is locked again at execute)."""
+    with writes.tx() as cur:
+        cur.execute(sql, params)
+        return cur.fetchone()
+
+
+def _note_for(scope, owner):
+    return "" if owner == scope.me["emp_code"] else \
+        f"\n• (done by you for {(employee(owner) or {}).get('name') or owner})"
+
+
+# ── support ticket close / cancel / extend (APP.py /close_ticket, /api/support_ticket/action)
+def prepare_ticket_update(scope, phone, ticket_id, action="Complete", remarks="", new_date=""):
+    tid = _id_ok(str(ticket_id).upper().replace("ST-", ""), "ticket number")
+    if not tid.isdigit():
+        raise tasks.ScopeError("Give the ticket number, e.g. 1234 or ST-1234.")
+    action = {"close": "Complete", "complete": "Complete", "done": "Complete", "cancel": "Cancel",
+              "extend": "Extend", "revision": "Extend", "revise": "Extend"}.get(
+        (action or "Complete").strip().lower(), action)
+    if action not in ("Complete", "Cancel", "Extend"):
+        raise tasks.ScopeError("Choose: close (complete), cancel or extend.")
+    t = _read_one("SELECT id, status, task_name, UPPER(TRIM(raiser_emp_code)) AS raiser, "
+                  "UPPER(TRIM(solver_emp_code)) AS solver, new_complete_date, complete_date "
+                  "FROM alcovedb_2024.support_tickets WHERE id = %s", (tid,))
+    if not t:
+        raise tasks.ScopeError(f"No ticket ST-{tid}.")
+    me = scope.me["emp_code"]
+    if action == "Complete":
+        ok = me in (t["raiser"], t["solver"]) or scope.allows(t["solver"])
+    else:                                   # cancel / extend: the solver's side, as the API
+        ok = me == t["solver"] or scope.allows(t["solver"])
+    if not (ok or scope.all_access):
+        raise tasks.ScopeError(f"ST-{tid} is not yours to {action.lower()}.")
+    if t["status"] not in ("Pending", "Revision", "Re-Open"):
+        raise tasks.ScopeError(f"ST-{tid} is already {t['status']}.")
+    params = {"id": int(tid), "action": action, "remarks": (remarks or "").strip()[:1000]}
+    lines = [f"{ {'Complete': 'Close', 'Cancel': 'Cancel', 'Extend': 'Extend'}[action]} ticket *ST-{tid}*",
+             f"• Task: {t['task_name']}"]
+    if action == "Extend":
+        nd = _parse_dt(new_date, "18:00")
+        if nd <= _now():
+            raise tasks.ScopeError("The new completion date must be in the future.")
+        params["new"] = nd.strftime("%Y-%m-%d %H:%M")
+        lines.append(f"• New completion: {nd:%d %b %Y, %H:%M}")
+    if action != "Complete" and not params["remarks"]:
+        raise tasks.ScopeError("Give a remark for this.")
+    if params["remarks"]:
+        lines.append(f"• Remarks: {params['remarks']}")
+    if me not in (t["raiser"], t["solver"]):
+        lines.append(f"• (done by you for {(employee(t['solver']) or {}).get('name') or t['solver']})")
+    return propose(phone, "ticket_update", params, "\n".join(lines), me)
+
+
+def _exec_ticket_update(p, actor):
+    me_name = (employee(actor) or {}).get("name") or actor
+    with writes.tx() as cur:
+        cur.execute("SELECT status, task_name, UPPER(TRIM(raiser_emp_code)) AS raiser, "
+                    "UPPER(TRIM(solver_emp_code)) AS solver FROM alcovedb_2024.support_tickets "
+                    "WHERE id = %s FOR UPDATE", (p["id"],))
+        t = cur.fetchone()
+        if not t or t["status"] not in ("Pending", "Revision", "Re-Open"):
+            raise writes.WriteError(f"ST-{p['id']} is already {t['status'] if t else 'gone'}.")
+        if p["action"] in ("Complete", "Cancel"):
+            note = p["remarks"] or f"Closed by {me_name}"
+            cur.execute("UPDATE alcovedb_2024.support_tickets SET status = %s, actual_time = NOW(), "
+                        "action_time = NOW(), remarks = %s WHERE id = %s", (p["action"], note, p["id"]))
+            cur.execute("INSERT INTO alcovedb_2024.ticket_extension_history "
+                        "(ticket_id, extension_number, new_complete_date, remarks, status) VALUES "
+                        "(%s, (SELECT extension_count FROM alcovedb_2024.support_tickets WHERE id = %s), "
+                        "NOW(), %s, %s)", (p["id"], p["id"], note, p["action"]))
+        else:
+            cur.execute("UPDATE alcovedb_2024.support_tickets SET new_complete_date = %s, "
+                        "extension_count = extension_count + 1, status = 'Revision', action_time = NOW(), "
+                        "remarks = %s WHERE id = %s", (p["new"], p["remarks"], p["id"]))
+            cur.execute("INSERT INTO alcovedb_2024.ticket_extension_history "
+                        "(ticket_id, extension_number, new_complete_date, remarks, status) VALUES "
+                        "(%s, (SELECT extension_count FROM alcovedb_2024.support_tickets WHERE id = %s), "
+                        "%s, %s, 'Revision')", (p["id"], p["id"], p["new"], p["remarks"]))
+    word = {"Complete": "closed", "Cancel": "cancelled", "Extend": f"extended to {p.get('new')}"}[p["action"]]
+    if t["raiser"] != actor:
+        notify(t["raiser"], f"Ticket *ST-{p['id']}* ({t['task_name']}) was {word} by {me_name}."
+               + (f"\nRemarks: {p['remarks']}" if p["remarks"] else ""), f"ea-st-{p['id']}-{p['action']}")
+    if t["solver"] != actor and p["action"] != "Extend":
+        notify(t["solver"], f"Ticket *ST-{p['id']}* ({t['task_name']}) was {word} by {me_name}.",
+               f"ea-sts-{p['id']}-{p['action']}")
+    return f"ST-{p['id']} {word}."
+
+
+# ── checklist mark done (APP.py /update_checklist) ─────────────────────────
+_MAX_DELAY = 838 * 3600 + 59 * 60 + 59
+
+
+def prepare_checklist_done(scope, phone, row_ids):
+    ids = [_id_ok(x, "checklist id") for x in (row_ids if isinstance(row_ids, list) else [row_ids])]
+    if not ids or len(ids) > 50 or not all(i.isdigit() for i in ids):
+        raise tasks.ScopeError("Give the checklist ids (numbers) from the task list, up to 50.")
+    me = scope.me["emp_code"]
+    with writes.tx() as cur:
+        cur.execute("SELECT id, UPPER(TRIM(EMP_ID)) AS emp, task_name, dates, actual_date "
+                    f"FROM alcove_checklist.checklist_data WHERE id IN ({','.join(['%s'] * len(ids))})", ids)
+        rows = cur.fetchall()
+    found = {str(r["id"]) for r in rows}
+    if set(ids) - found:
+        raise tasks.ScopeError("No checklist item " + ", ".join(sorted(set(ids) - found)) + ".")
+    for r in rows:                         # the portal: only the item's own doer; full access: anyone
+        if r["emp"] != me and not scope.all_access:
+            raise tasks.ScopeError(f"Checklist item {r['id']} ({r['task_name']}) is not yours; "
+                                   "only its doer can mark it done.")
+        if r["actual_date"]:
+            raise tasks.ScopeError(f"Checklist item {r['id']} ({r['task_name']}) is already done.")
+    owners = {r["emp"] for r in rows}
+    lines = [f"Mark {len(rows)} checklist item(s) done now:"]
+    lines += [f"• {r['id']}: {r['task_name']} (planned {r['dates']:%d %b %Y %H:%M})" if hasattr(r['dates'], 'strftime')
+              else f"• {r['id']}: {r['task_name']}" for r in rows]
+    others = owners - {me}
+    if others:
+        lines.append("• (done by you for " + ", ".join((employee(o) or {}).get("name") or o for o in others) + ")")
+    return propose(phone, "checklist_done", {"ids": ids}, "\n".join(lines), me)
+
+
+def _exec_checklist_done(p, actor):
+    n, late = 0, 0
+    now = _now()
+    with writes.tx() as cur:
+        for rid in p["ids"]:
+            cur.execute("SELECT dates FROM alcove_checklist.checklist_data WHERE id = %s "
+                        "AND actual_date IS NULL FOR UPDATE", (rid,))
+            r = cur.fetchone()
+            if not r:
+                continue
+            diff = (r["dates"] - now).total_seconds()
+            if diff < 0:
+                s = min(int(-diff), _MAX_DELAY)
+                delay, act = f"{s // 3600:02}:{s % 3600 // 60:02}:{s % 60:02}", "Delayed"
+                late += 1
+            else:
+                delay, act = None, "On Time"
+            cur.execute("UPDATE alcove_checklist.checklist_data SET actual_date = %s, Delay = %s, "
+                        "Action = %s, done_by = %s WHERE id = %s", (now, delay, act, actor, rid))
+            n += cur.rowcount
+    return f"{n} checklist item(s) marked done" + (f" ({late} delayed)." if late else ", on time.")
+
+
+# ── delegation complete / revise (APP.py /api/delegation_update) ───────────
+def prepare_delegation_update(scope, phone, task_id, action="Complete", remarks="", new_date=""):
+    tid = _id_ok(task_id, "delegation id")
+    action = "Revision" if (action or "").strip().lower() in ("revision", "revise", "extend", "shift") else "Complete"
+    d = _read_one("SELECT id, task_id, UPPER(TRIM(emp_code)) AS emp, task_name, status, final_complete_date, "
+                  "first_complete_date FROM alcovedb_2024.delegation_tasks WHERE task_id = %s "
+                  "ORDER BY id DESC LIMIT 1", (tid,))
+    if not d:
+        raise tasks.ScopeError(f"No delegation {tid}.")
+    if not scope.allows(d["emp"]):
+        raise tasks.ScopeError(f"Delegation {tid} is not yours or your team's.")
+    if d["status"] not in ("Pending", "Revision"):
+        raise tasks.ScopeError(f"Delegation {tid} is already {d['status']}.")
+    params = {"row": d["id"], "task_id": tid, "action": action, "remarks": (remarks or "").strip()[:1000]}
+    lines = [f"{'Complete' if action == 'Complete' else 'Revise'} delegation *{tid}*", f"• Task: {d['task_name']}"]
+    if action == "Revision":
+        nd = _parse_d(new_date)
+        if nd.weekday() == 6:
+            raise tasks.ScopeError("Sunday cannot be the revision date.")
+        old = d["final_complete_date"]
+        if nd <= _now().date() or (old and nd <= (old.date() if hasattr(old, "date") else old)):
+            raise tasks.ScopeError("The new date must be later than today and than the current due date.")
+        if not params["remarks"]:
+            raise tasks.ScopeError("Give a reason for the revision.")
+        params["new"] = nd.isoformat()
+        lines.append(f"• New due date: {nd:%d %b %Y}")
+    if params["remarks"]:
+        lines.append(f"• Remarks: {params['remarks']}")
+    lines[-1] += _note_for(scope, d["emp"])
+    return propose(phone, "delegation_update", params, "\n".join(lines), scope.me["emp_code"])
+
+
+def _exec_delegation_update(p, actor):
+    """The statements of the portal's /api/delegation_update (APP.py:15296),
+    which needs a browser session, run here as the asker."""
+    from datetime import time as dtime
+    with writes.tx() as cur:
+        cur.execute("SELECT * FROM alcovedb_2024.delegation_tasks WHERE id = %s FOR UPDATE", (p["row"],))
+        r = cur.fetchone()
+        if not r or r["status"] not in ("Pending", "Revision"):
+            raise writes.WriteError(f"Delegation {p['task_id']} is already {r['status'] if r else 'gone'}.")
+        o1, o2, o3, of = (r["first_complete_date"], r["second_complete_date"],
+                          r["third_complete_date"], r["final_complete_date"])
+        hist = ("INSERT INTO alcovedb_2024.delegation_task_history (delegation_id, action, old_first_date, "
+                "old_second_date, old_third_date, old_final_date, new_first_date, new_second_date, "
+                "new_third_date, new_final_date, changed_by, remarks, created_at) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW())")
+        if p["action"] == "Complete":
+            cur.execute("UPDATE alcovedb_2024.delegation_tasks SET status = 'Complete', final_complete_date = %s, "
+                        "updated_at = NOW(), remarks = CONCAT(IFNULL(remarks,''), '\n[Complete update]: ', %s) "
+                        "WHERE id = %s", (of, p["remarks"], p["row"]))
+            cur.execute(hist, (p["row"], "Completed", o1, o2, o3, of, o1, o2, o3, of, actor, p["remarks"]))
+            return f"Delegation {p['task_id']} marked complete."
+        nd = datetime.combine(date.fromisoformat(p["new"]), dtime(hour=23))   # APP.py SHIFT_HOUR
+        same_week = o1 is not None and o1.isocalendar()[:2] == nd.isocalendar()[:2]
+        if same_week:
+            slot = "second_complete_date" if o2 is None else "third_complete_date"
+            tag = "2nd" if o2 is None else "3rd" if o3 is None else "overwrite 3rd"
+            cur.execute(f"UPDATE alcovedb_2024.delegation_tasks SET {slot} = %s, final_complete_date = %s, "
+                        "submit_count = submit_count + 1, status = 'Revision', updated_at = NOW(), "
+                        "remarks = CONCAT(IFNULL(remarks,''), %s, %s) WHERE id = %s",
+                        (nd, nd, f"\n[Shift to {tag} slot {nd:%Y-%m-%d %H:%M:%S}]: ", p["remarks"], p["row"]))
+            n2, n3 = (nd, o3) if slot == "second_complete_date" else (o2, nd)
+            cur.execute(hist, (p["row"], "Revision", o1, o2, o3, of, o1, n2, n3, nd, actor, p["remarks"]))
+            return f"Delegation {p['task_id']} revised to {nd:%d %b %Y}."
+        cur.execute("UPDATE alcovedb_2024.delegation_tasks SET status = 'Shifted', updated_at = NOW(), "
+                    "remarks = CONCAT(IFNULL(remarks,''), %s, %s) WHERE id = %s",
+                    (f"\n[Shift created new row on {nd:%Y-%m-%d %H:%M:%S}]: ", p["remarks"], p["row"]))
+        cur.execute(hist, (p["row"], "Revision", o1, o2, o3, of, o1, o2, o3, of, actor,
+                           f"Old row marked Shifted before creating new row. {p['remarks']}"))
+        cur.execute("SELECT CONCAT('T', LPAD(IFNULL(MAX(id),0)+1, 6, '0')) AS tid FROM alcovedb_2024.delegation_tasks")
+        new_tid = cur.fetchone()["tid"]
+        cur.execute("INSERT INTO alcovedb_2024.delegation_tasks (task_id, emp_code, designation, department, "
+                    "reporting_doer_emp_code, task_name, first_complete_date, second_complete_date, "
+                    "third_complete_date, final_complete_date, status, submit_count, remarks, created_by, updated_at) "
+                    "SELECT %s, emp_code, designation, department, reporting_doer_emp_code, task_name, %s, NULL, NULL, "
+                    "%s, 'Pending', 0, CONCAT('Created due to shift outside week: ', %s), created_by, NOW() "
+                    "FROM alcovedb_2024.delegation_tasks WHERE id = %s LIMIT 1", (new_tid, nd, nd, p["remarks"], p["row"]))
+        new_row = cur.lastrowid
+        cur.execute(hist, (new_row, "NewRowCreated", None, None, None, None, nd, None, None, nd, actor,
+                           f"Created new row due to outside-week shift. {p['remarks']}"))
+    return f"Delegation {p['task_id']} shifted to {nd:%d %b %Y} (new id {new_tid})."
+
+
+# ── PMS daily actual (APP.py /pms_actual_entry, database PMS_PHE_2025_2026) ─
+PMS_DB = "PMS_PHE_2025_2026"
+PMS_ANY_DAY = {"AR000367", "AR000623"}          # FMS_VIEW_CANCEL_EXEMPT['pms']
+
+
+def pms_tasks(scope, who=""):
+    code = find_one(who, scope)["code"] if who else scope.me["emp_code"]
+    if not scope.allows(code):
+        raise tasks.ScopeError("That person is not in your team.")
+    with writes.tx() as cur:
+        cur.execute(f"SELECT Task_ID, Project, Department, ERP_Tower, ERP_Floor, Task_Name, week, Starts_Date, "
+                    f"Main_Planned_Qty, Unit, Total_Actual, Balance, day_1, day_2, day_3, day_4, day_5, day_6, day_7 "
+                    f"FROM `{PMS_DB}`.First_Entry_From WHERE UPPER(TRIM(emp_id)) = %s "
+                    f"AND Starts_Date >= CURDATE() - INTERVAL 13 DAY ORDER BY Starts_Date DESC LIMIT 60", (code,))
+        rows = cur.fetchall()
+    return [{k: (str(v) if isinstance(v, (date, datetime)) else v) for k, v in r.items()} for r in rows]
+
+
+def prepare_pms_entry(scope, phone, task_id, day, value):
+    tid = _id_ok(task_id, "PMS task id")
+    d = str(day or "").strip().lower().replace(" ", "_")
+    if d.isdigit():
+        d = "day_" + d
+    if d not in {f"day_{i}" for i in range(1, 8)}:
+        raise tasks.ScopeError("Which day of the week's plan: day 1 to day 7?")
+    try:
+        val = float(value)
+    except (TypeError, ValueError):
+        raise tasks.ScopeError("Give the actual quantity as a number.")
+    with writes.tx() as cur:
+        cur.execute(f"SELECT Task_ID, UPPER(TRIM(emp_id)) AS emp, Task_Name, Unit, Starts_Date, {d} AS cur_val "
+                    f"FROM `{PMS_DB}`.First_Entry_From WHERE Task_ID = %s", (tid,))
+        t = cur.fetchone()
+    if not t:
+        raise tasks.ScopeError(f"No PMS task {tid}.")
+    me = scope.me["emp_code"]
+    if t["emp"] != me and not scope.all_access and me not in PMS_ANY_DAY:
+        raise tasks.ScopeError(f"PMS task {tid} is not yours.")
+    start = t["Starts_Date"].date() if isinstance(t["Starts_Date"], datetime) else t["Starts_Date"]
+    day_date = start + timedelta(days=int(d[4:]) - 1) if start else None
+    if not t["cur_val"] and day_date and _now().date() > day_date and me not in PMS_ANY_DAY:
+        raise tasks.ScopeError(f"{d.replace('_', ' ').title()} ({day_date:%d %b}) has passed and was never "
+                               "filled; the portal locks it.")
+    params = {"id": tid, "day": d, "value": int(val) if val.is_integer() else val}
+    summary = (f"PMS actual entry\n• Task {tid}: {t['Task_Name']}\n• {d.replace('_', ' ').title()}"
+               + (f" ({day_date:%d %b})" if day_date else "") + f": {params['value']} {t['Unit'] or ''}"
+               + (f"\n• Replaces: {t['cur_val']}" if t["cur_val"] not in (None, "") else "") + _note_for(scope, t["emp"]))
+    return propose(phone, "pms_entry", params, summary, me)
+
+
+def _exec_pms_entry(p, actor):
+    d = p["day"]
+    assert d in {f"day_{i}" for i in range(1, 8)}
+    num = lambda v: int(float(v)) if v not in (None, "") else 0   # noqa: E731 - the portal's _num
+    with writes.tx() as cur:
+        cur.execute(f"UPDATE `{PMS_DB}`.First_Entry_From SET {d} = %s WHERE Task_ID = %s", (p["value"], p["id"]))
+        cur.execute(f"SELECT Main_Planned_Qty, day_1, day_2, day_3, day_4, day_5, day_6, day_7 "
+                    f"FROM `{PMS_DB}`.First_Entry_From WHERE Task_ID = %s", (p["id"],))
+        t = cur.fetchone()
+        total = sum(num(t[f"day_{i}"]) for i in range(1, 8))
+        bal = num(t["Main_Planned_Qty"]) - total
+        cur.execute(f"UPDATE `{PMS_DB}`.First_Entry_From SET total_actual = %s, balance = %s WHERE Task_ID = %s",
+                    (total, bal, p["id"]))
+    return f"PMS task {p['id']}: {d.replace('_', ' ')} saved. Total actual {total}, balance {bal}."
+
+
+# ── MOM action item done / new date (APP.py mom_confirm_task, mom_update_revision)
+def mom_tasks(scope, who=""):
+    code = find_one(who, scope)["code"] if who else scope.me["emp_code"]
+    if not scope.allows(code):
+        raise tasks.ScopeError("That person is not in your team.")
+    with writes.tx() as cur:
+        cur.execute("SELECT task_id, task, meeting_name, meeting_date, project, task_date, revision_date, status "
+                    "FROM mom.tasks WHERE is_view = 1 AND status <> 'done' "
+                    "AND (UPPER(TRIM(task_doer)) = %s OR UPPER(TRIM(emp_code)) = %s) "
+                    "ORDER BY COALESCE(revision_date, task_date) LIMIT 80", (code, code))
+        rows = cur.fetchall()
+    return [{k: (str(v) if isinstance(v, (date, datetime)) else v) for k, v in r.items()} for r in rows]
+
+
+def prepare_mom_update(scope, phone, task_ids, action="done", new_date=""):
+    ids = [_id_ok(x, "MOM task id") for x in (task_ids if isinstance(task_ids, list) else [task_ids])]
+    if not ids or len(ids) > 50 or not all(i.isdigit() for i in ids):
+        raise tasks.ScopeError("Give the MOM task ids (numbers), up to 50.")
+    revise = (action or "").strip().lower() in ("revise", "revision", "extend", "new date")
+    with writes.tx() as cur:
+        cur.execute("SELECT task_id, task, status, UPPER(TRIM(COALESCE(NULLIF(task_doer,''), emp_code))) AS doer, "
+                    "task_date, revision_date FROM mom.tasks WHERE is_view = 1 AND task_id IN "
+                    f"({','.join(['%s'] * len(ids))})", ids)
+        rows = cur.fetchall()
+    missing = set(ids) - {str(r["task_id"]) for r in rows}
+    if missing:
+        raise tasks.ScopeError("No live MOM task " + ", ".join(sorted(missing)) + ".")
+    me = scope.me["emp_code"]
+    for r in rows:
+        if r["doer"] != me and not scope.all_access:
+            raise tasks.ScopeError(f"MOM task {r['task_id']} ({r['task']}) is not yours.")
+        if r["status"] == "done":
+            raise tasks.ScopeError(f"MOM task {r['task_id']} is already done.")
+    params = {"ids": ids, "action": "revise" if revise else "done"}
+    if revise:
+        nd = _parse_d(new_date)
+        if nd <= _now().date():
+            raise tasks.ScopeError("The new date must be after today.")
+        params["new"] = nd.isoformat()
+    head = (f"New date {date.fromisoformat(params['new']):%d %b %Y} for" if revise else "Mark done:") + \
+        f" {len(rows)} MOM task(s)"
+    lines = [head] + [f"• {r['task_id']}: {r['task']}" for r in rows]
+    others = {r["doer"] for r in rows} - {me}
+    if others:
+        lines.append("• (for " + ", ".join((employee(o) or {}).get("name") or o for o in others) + ")")
+    return propose(phone, "mom_update", params, "\n".join(lines), me)
+
+
+def _exec_mom_update(p, actor):
+    n = 0
+    with writes.tx() as cur:
+        for tid in p["ids"]:
+            if p["action"] == "done":
+                cur.execute("UPDATE mom.tasks SET status = 'done', actual_done_time = NOW() "
+                            "WHERE is_view = 1 AND task_id = %s AND status <> 'done'", (tid,))
+            else:
+                cur.execute("UPDATE mom.tasks SET revision_date = %s WHERE is_view = 1 AND task_id = %s "
+                            "AND status <> 'done'", (p["new"], tid))
+            n += cur.rowcount
+    return f"{n} MOM task(s) " + ("marked done." if p["action"] == "done" else f"moved to {p['new']}.")
+
+
+# ── Process Sheet: Curing (APP.py /task, /task2, /fill_daily_progress) ─────
+CURING_ALL = {"AR000623", "AR000367", "AR000555", "AR001882"}     # the dashboard's ALL_DATA_USERS
+
+
+def _rows_out(rows):
+    return [{k: (str(v) if isinstance(v, (date, datetime)) else v) for k, v in r.items()} for r in rows]
+
+
+def curing_tasks(scope, who=""):
+    code = find_one(who, scope)["code"] if who else scope.me["emp_code"]
+    if not scope.allows(code):
+        raise tasks.ScopeError("That person is not in your team.")
+    with writes.tx() as cur:
+        cur.execute("SELECT id, project, plot_name, tower_id, location, wbs_task, tentative_start_date, actual_completion_date, "
+                    "curing_type, actual_curing_start_date, day_1, day_2, day_3, day_4, day_5, day_6, day_7 "
+                    "FROM curing.curing WHERE (UPPER(TRIM(supervisor_emp_code)) = %s OR UPPER(TRIM(emp_id)) = %s) "
+                    "AND (actual_completion_date IS NULL OR actual_curing_start_date IS NULL "
+                    "OR (curing_type = 'Compound' AND COALESCE(day_1,'') = '') "
+                    "OR (curing_type = 'Watering' AND COALESCE(day_7,'') = '')) "
+                    "ORDER BY tentative_start_date DESC LIMIT 60", (code, code))
+        return _rows_out(cur.fetchall())
+
+
+def prepare_curing_update(scope, phone, task_id, link, completion_date="", curing_type="",
+                          tower_incharge="", start_date="", days=None):
+    tid = _id_ok(task_id, "curing id")
+    with writes.tx() as cur:
+        cur.execute("SELECT * FROM curing.curing WHERE id = %s", (tid,))
+        r = cur.fetchone()
+    if not r:
+        raise tasks.ScopeError(f"No curing task {tid}.")
+    me = scope.me["emp_code"]
+    owner = str(r.get("supervisor_emp_code") or r.get("emp_id") or "").strip().upper()
+    if owner != me and not scope.all_access and me not in CURING_ALL:
+        raise tasks.ScopeError(f"Curing task {tid} is not yours.")
+    what = " ".join(str(r.get(k) or "") for k in ("project", "tower_id", "location", "wbs_task")).strip()
+    link = (link or "").strip().lower()
+    if link in ("1", "link1", "completion", "casting", "complete"):
+        d = _parse_d(completion_date)
+        ctype = (curing_type or "").strip().title()
+        if ctype not in ("Compound", "Watering"):
+            raise tasks.ScopeError("Curing type: Compound or Watering?")
+        ti = find_one(tower_incharge) if tower_incharge else None
+        if not ti:
+            raise tasks.ScopeError("Who is the tower in-charge?")
+        params = {"id": tid, "link": 1, "date": d.isoformat(), "type": ctype, "ti": ti["code"]}
+        summary = (f"Curing {tid} ({what}), completion\n• Actual completion: {d:%d %b %Y}\n• Curing type: {ctype}\n"
+                   f"• Tower in-charge: {ti['name']}")
+    elif link in ("2", "link2", "start"):
+        if not r.get("actual_completion_date"):
+            raise tasks.ScopeError("Fill the completion step (link 1) first.")
+        d = _parse_d(start_date)
+        params = {"id": tid, "link": 2, "date": d.isoformat()}
+        summary = f"Curing {tid} ({what})\n• Actual curing start: {d:%d %b %Y}"
+    elif link in ("3", "link3", "daily", "day"):
+        ctype = r.get("curing_type")
+        if not r.get("actual_curing_start_date"):
+            raise tasks.ScopeError("Fill the curing start date (link 2) first.")
+        last = max([i for i in range(1, 8) if r.get(f"day_{i}")] or [0])
+        if ctype == "Compound":
+            want = [1] if not r.get("day_1") else []
+        else:
+            asked = [int(str(x).replace("day_", "").strip()) for x in (days or []) if str(x).replace("day_", "").strip().isdigit()]
+            asked = asked or [last + 1]
+            want = [i for i in asked if 1 <= i <= 7 and not r.get(f"day_{i}") and i >= last]
+        if not want:
+            raise tasks.ScopeError("Nothing to fill: those days are already done (or Compound's day 1 is done).")
+        params = {"id": tid, "link": 3, "days": want}
+        summary = f"Curing {tid} ({what}), {ctype}\n• Mark done today: " + ", ".join(f"day {i}" for i in want)
+    else:
+        raise tasks.ScopeError("Which curing step: completion (link 1), curing start (link 2) or daily (link 3)?")
+    return propose(phone, "curing", params, summary + _note_for(scope, owner), me)
+
+
+def _exec_curing(p, actor):
+    with writes.tx() as cur:
+        if p["link"] == 1:
+            cur.execute("UPDATE curing.Curing SET actual_completion_date = %s, curing_type = %s, "
+                        "tower_incharge_emp_code = %s WHERE id = %s", (p["date"], p["type"], p["ti"], p["id"]))
+        elif p["link"] == 2:
+            cur.execute("UPDATE curing.Curing SET actual_curing_start_date = %s WHERE id = %s", (p["date"], p["id"]))
+        else:
+            today = _now().strftime("%d-%m-%Y")
+            for i in p["days"]:
+                assert 1 <= int(i) <= 7
+                cur.execute(f"UPDATE curing.curing SET day_{int(i)} = %s WHERE id = %s "
+                            f"AND COALESCE(day_{int(i)}, '') = ''", (today, p["id"]))
+    return f"Curing {p['id']} updated."
+
+
+# ── Process Sheet: QSH doer steps (APP.py /qsh/planned_date, /actual, /photo, /upload_done)
+QSH_FULL = {"AR000367", "AR000623", "AR001982", "AR001882"}
+_QSH_EXT = {"jpg", "jpeg", "png", "gif", "webp", "heic"}
+
+
+def qsh_tasks(scope, who=""):
+    code = find_one(who, scope)["code"] if who else scope.me["emp_code"]
+    if not scope.allows(code):
+        raise tasks.ScopeError("That person is not in your team.")
+    with writes.tx() as cur:
+        cur.execute("SELECT id, type, plot, tower, location_details, problem_description, observation_date, planned_date, actual_date, "
+                    "upload_done, final_approval, round_no FROM qsh.qsh "
+                    "WHERE (UPPER(TRIM(tower_incharge_emp_code)) = %s OR UPPER(TRIM(raiser_emp_code)) = %s) "
+                    "AND COALESCE(final_approval, '') <> 'Approved' ORDER BY id DESC LIMIT 60", (code, code))
+        return _rows_out(cur.fetchall())
+
+
+def prepare_qsh_update(scope, phone, qsh_id, step, planned_date="", remarks="", attach_last_file=False):
+    tid = _id_ok(qsh_id, "QSH id")
+    with writes.tx() as cur:
+        cur.execute("SELECT * FROM qsh.qsh WHERE id = %s", (tid,))
+        r = cur.fetchone()
+    if not r:
+        raise tasks.ScopeError(f"No QSH ticket {tid}.")
+    me = scope.me["emp_code"]
+    owner = str(r.get("tower_incharge_emp_code") or "").strip().upper()
+    if me not in (owner, str(r.get("raiser_emp_code") or "").strip().upper()) \
+            and not scope.all_access and me not in QSH_FULL:
+        raise tasks.ScopeError(f"QSH {tid} is not yours.")
+    if r.get("final_approval") == "Approved":
+        raise tasks.ScopeError(f"QSH {tid} is already approved.")
+    step = (step or "").strip().lower()
+    head = f"QSH {tid}: {(r.get('problem_description') or '')[:80]}"
+    if step == "planned_date":
+        if r.get("planned_date"):
+            raise tasks.ScopeError("Planned date is already set.")
+        if not any(r.get(f"p{i}_image") for i in range(1, 5)):
+            raise tasks.ScopeError("The ticket has no problem photo yet.")
+        d = _parse_dt(planned_date, "18:00")
+        params, line = {"id": tid, "step": step, "date": d.strftime("%Y-%m-%d %H:%M")}, f"• Planned date: {d:%d %b %Y, %H:%M}"
+    elif step == "actual":
+        if not r.get("planned_date"):
+            raise tasks.ScopeError("Set the planned date first.")
+        if r.get("actual_date"):
+            raise tasks.ScopeError("Actual details are already submitted for this round.")
+        if not (remarks or "").strip():
+            raise tasks.ScopeError("Remarks are required: what was done?")
+        params, line = {"id": tid, "step": step, "remarks": remarks.strip()[:2000]}, f"• Work done: {remarks.strip()}"
+    elif step == "photo":
+        if not r.get("actual_date"):
+            raise tasks.ScopeError("Submit the actual details first.")
+        if r.get("upload_done") == "Done":
+            raise tasks.ScopeError("Closure photos are already submitted.")
+        slot = next((f"add_p{i}" for i in range(1, 5) if not r.get(f"add_p{i}")), None)
+        if not slot:
+            raise tasks.ScopeError("All four closure photo slots are used.")
+        m = _media(phone)
+        ext = ((m or {}).get("name") or "").rsplit(".", 1)[-1].lower()
+        if not attach_last_file or not m:
+            raise tasks.ScopeError("Send the closure photo on WhatsApp first, then ask again.")
+        if ext not in _QSH_EXT and not str(m.get("mime", "")).startswith("image/"):
+            raise tasks.ScopeError("QSH photos must be images.")
+        params, line = {"id": tid, "step": step, "slot": slot}, f"• Closure photo ({slot}): the image you sent"
+    elif step == "upload_done":
+        if r.get("upload_done") == "Done":
+            raise tasks.ScopeError("Already submitted.")
+        if not any(r.get(f"add_p{i}") for i in range(1, 5)):
+            raise tasks.ScopeError("Add at least one closure photo first.")
+        params, line = {"id": tid, "step": step}, "• Submit closure (Upload Done) for approval"
+    else:
+        raise tasks.ScopeError("Which QSH step: planned_date, actual, photo or upload_done?")
+    return propose(phone, "qsh", params, f"{head}\n{line}" + _note_for(scope, owner or me), me)
+
+
+def _exec_qsh(p, actor, phone):
+    now = _now().strftime("%Y-%m-%d %H:%M:%S")
+    if p["step"] == "photo":
+        import attachments
+        import uuid
+        m = _media(phone)
+        if not m:
+            raise writes.WriteError("The photo you sent has expired; send it again.")
+        data, mime = whatsapp.download_media(m["msg"])
+        ext = ((m.get("name") or "").rsplit(".", 1)[-1].lower() if "." in (m.get("name") or "") else "") \
+            or (mime or "image/jpeg").split("/")[-1].replace("jpeg", "jpg")
+        rel = f"qsh/{p['id']}_{p['slot']}_{uuid.uuid4().hex[:12]}.{ext}"
+        s3, cfg = attachments._client("intrasite")
+        prefix = (cfg.get("prefix") or "").strip("/")
+        s3.put_object(Bucket=cfg["bucket"], Key=(prefix + "/" if prefix else "") + "static/uploads/" + rel,
+                      Body=data, ContentType=mime or "image/jpeg")
+    with writes.tx() as cur:
+        if p["step"] == "planned_date":
+            cur.execute("UPDATE qsh.qsh SET planned_date = %s WHERE id = %s AND planned_date IS NULL", (p["date"], p["id"]))
+        elif p["step"] == "actual":
+            cur.execute("UPDATE qsh.qsh SET actual_date = %s, actual_doer = %s, actual_remarks = %s "
+                        "WHERE id = %s AND actual_date IS NULL",
+                        (now, (employee(actor) or {}).get("name") or actor, p["remarks"], p["id"]))
+        elif p["step"] == "photo":
+            assert p["slot"] in {"add_p1", "add_p2", "add_p3", "add_p4"}
+            cur.execute(f"UPDATE qsh.qsh SET {p['slot']} = %s WHERE id = %s", (rel, p["id"]))
+        else:
+            cur.execute("UPDATE qsh.qsh SET upload_done = 'Done', upload_done_time = %s WHERE id = %s", (now, p["id"]))
+        if not cur.rowcount:
+            raise writes.WriteError("Nothing changed: the ticket moved on meanwhile.")
+    return {"planned_date": "Planned date set.", "actual": "Actual details submitted.",
+            "photo": "Closure photo added.", "upload_done": "Closure submitted for approval."}[p["step"]] + f" (QSH {p['id']})"
+
+
 # ── run a confirmed action ──────────────────────────────────────────────────
 def execute(phone, dry_run=False):
     p = pending(phone)
@@ -873,6 +1438,20 @@ def execute(phone, dry_run=False):
             return _exec_fms_submit(prm, actor, phone)
         if p["action"] == "leave":
             return _exec_leave(prm, actor)
+        if p["action"] == "ticket_update":
+            return _exec_ticket_update(prm, actor)
+        if p["action"] == "checklist_done":
+            return _exec_checklist_done(prm, actor)
+        if p["action"] == "delegation_update":
+            return _exec_delegation_update(prm, actor)
+        if p["action"] == "mom_update":
+            return _exec_mom_update(prm, actor)
+        if p["action"] == "curing":
+            return _exec_curing(prm, actor)
+        if p["action"] == "qsh":
+            return _exec_qsh(prm, actor, phone)
+        if p["action"] == "pms_entry":
+            return _exec_pms_entry(prm, actor)
         if p["action"] == "handover":
             return _exec_handover(prm, actor, phone)
     except tasks.ScopeError as exc:

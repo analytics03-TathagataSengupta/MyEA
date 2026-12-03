@@ -96,6 +96,12 @@ their director's doers; full access: anyone). Raise a support ticket (prepare_ti
 colleague. Raise an FMS task (fms_raisable → fms_raise_form → prepare_fms_raise) or submit their \
 FMS step (get_fms_pending gives db + task_id → fms_step_form → prepare_fms_submit). Apply for \
 leave for themselves (leave_types → prepare_leave). Look up a colleague (directory_search).
+- Complete work: close / cancel / extend a support ticket (prepare_ticket_update), mark checklist \
+items done (prepare_checklist_done, ids from get_tasks), complete or revise a delegation \
+(prepare_delegation_update), MOM action items (mom_tasks → prepare_mom_update), PMS daily actuals \
+(pms_tasks → prepare_pms_entry), Process Sheet curing (curing_tasks → \
+prepare_curing_update) and QSH (qsh_tasks → prepare_qsh_update), FMS steps with their fields (fms_step_form → prepare_fms_submit). \
+Full access may do any of these for anyone; the tools refuse what the asker may not do.
 - Ask for every REQUIRED field the form tools list (and decision / remark / attachment rules) \
 before calling a prepare_ tool; ask briefly, a few fields at a time, in their language. Turn \
 "tomorrow 5 pm" into YYYY-MM-DD HH:MM yourself using Now.
@@ -304,6 +310,44 @@ ACTION_TOOLS = [
      "input_schema": {"type": "object", "properties": {"handover_id": {"type": "string"}, "to_who": {"type": "string"},
                                                         "kinds": {"type": "array", "items": {"type": "string", "enum": ["checklist", "delegation", "ticket"]}}},
                       "required": ["handover_id", "to_who"], "additionalProperties": False}},
+    {"name": "prepare_ticket_update", "description": "Close (complete), cancel or extend a support ticket. Raiser or solver may close; solver (or their HOD) may cancel/extend; full access: any ticket.",
+     "input_schema": {"type": "object", "properties": {"ticket_id": {"type": "string", "description": "e.g. 1234 or ST-1234"},
+                                                        "action": {"type": "string", "enum": ["Complete", "Cancel", "Extend"]},
+                                                        "remarks": {"type": "string"}, "new_date": {"type": "string", "description": "Extend only: YYYY-MM-DD HH:MM"}},
+                      "required": ["ticket_id", "action"], "additionalProperties": False}},
+    {"name": "prepare_checklist_done", "description": "Mark checklist items done now (ids from get_tasks, source Checklist). Only the item's doer; full access: anyone's.",
+     "input_schema": {"type": "object", "properties": {"ids": {"type": "array", "items": {"type": "string"}}},
+                      "required": ["ids"], "additionalProperties": False}},
+    {"name": "prepare_delegation_update", "description": "Complete a delegation, or revise its due date (Revision, needs new_date YYYY-MM-DD and remarks). id = the delegation task_id from get_tasks. Own or team's; full access: anyone's.",
+     "input_schema": {"type": "object", "properties": {"task_id": {"type": "string"}, "action": {"type": "string", "enum": ["Complete", "Revision"]},
+                                                        "remarks": {"type": "string"}, "new_date": {"type": "string"}},
+                      "required": ["task_id", "action"], "additionalProperties": False}},
+    {"name": "mom_tasks", "description": "Open MOM (minutes of meeting) action items of the asker or a team member, with task_id.",
+     "input_schema": {"type": "object", "properties": {"who": WHO}, "additionalProperties": False}},
+    {"name": "prepare_mom_update", "description": "Mark MOM action items done, or give them a new date (action revise + new_date YYYY-MM-DD). Own items; full access: anyone's.",
+     "input_schema": {"type": "object", "properties": {"task_ids": {"type": "array", "items": {"type": "string"}},
+                                                        "action": {"type": "string", "enum": ["done", "revise"]}, "new_date": {"type": "string"}},
+                      "required": ["task_ids"], "additionalProperties": False}},
+    {"name": "curing_tasks", "description": "Process Sheet - Curing: open curing tasks of the asker (supervisor) or a team member.",
+     "input_schema": {"type": "object", "properties": {"who": WHO}, "additionalProperties": False}},
+    {"name": "prepare_curing_update", "description": "Curing step: link 1 completion (completion_date, curing_type Compound/Watering, tower_incharge), link 2 curing start (start_date), link 3 daily (days 1-7 done today; default the next day).",
+     "input_schema": {"type": "object", "properties": {"task_id": {"type": "string"}, "link": {"type": "string", "enum": ["1", "2", "3"]},
+                                                        "completion_date": {"type": "string"}, "curing_type": {"type": "string"},
+                                                        "tower_incharge": {"type": "string"}, "start_date": {"type": "string"},
+                                                        "days": {"type": "array", "items": {"type": "integer"}}},
+                      "required": ["task_id", "link"], "additionalProperties": False}},
+    {"name": "qsh_tasks", "description": "Process Sheet - QSH (quality/safety/housekeeping) tickets of the asker (tower in-charge or raiser) not yet approved.",
+     "input_schema": {"type": "object", "properties": {"who": WHO}, "additionalProperties": False}},
+    {"name": "prepare_qsh_update", "description": "QSH doer step, in order: planned_date (YYYY-MM-DD HH:MM), actual (remarks required), photo (closure photo sent on WhatsApp; attach_last_file=true; up to 4), upload_done (needs at least one closure photo).",
+     "input_schema": {"type": "object", "properties": {"qsh_id": {"type": "string"}, "step": {"type": "string", "enum": ["planned_date", "actual", "photo", "upload_done"]},
+                                                        "planned_date": {"type": "string"}, "remarks": {"type": "string"}, "attach_last_file": ATTACH},
+                      "required": ["qsh_id", "step"], "additionalProperties": False}},
+    {"name": "pms_tasks", "description": "PMS weekly tasks (last two weeks) of the asker or a team member: Task_ID, plan, day_1..day_7 actuals, balance.",
+     "input_schema": {"type": "object", "properties": {"who": WHO}, "additionalProperties": False}},
+    {"name": "prepare_pms_entry", "description": "Fill a PMS task's actual quantity for one day (day 1-7 of its week).",
+     "input_schema": {"type": "object", "properties": {"task_id": {"type": "string"}, "day": {"type": "string", "description": "day_1 .. day_7"},
+                                                        "value": {"type": "number"}},
+                      "required": ["task_id", "day", "value"], "additionalProperties": False}},
 ]
 
 
@@ -389,6 +433,24 @@ _ACTIONS = {
         a.get("reason") or "", a.get("address_on_leave") or "", a.get("contact_number") or ""),
     "prepare_handover": lambda sc, ph, a: actions.prepare_handover(sc, ph, a.get("handover_id"), a.get("to_who"),
                                                                    a.get("kinds")),
+    "prepare_ticket_update": lambda sc, ph, a: actions.prepare_ticket_update(
+        sc, ph, a.get("ticket_id"), a.get("action") or "Complete", a.get("remarks") or "", a.get("new_date") or ""),
+    "prepare_checklist_done": lambda sc, ph, a: actions.prepare_checklist_done(sc, ph, a.get("ids") or []),
+    "prepare_delegation_update": lambda sc, ph, a: actions.prepare_delegation_update(
+        sc, ph, a.get("task_id"), a.get("action") or "Complete", a.get("remarks") or "", a.get("new_date") or ""),
+    "mom_tasks": lambda sc, ph, a: {"mom_tasks": actions.mom_tasks(sc, a.get("who") or "")},
+    "prepare_mom_update": lambda sc, ph, a: actions.prepare_mom_update(
+        sc, ph, a.get("task_ids") or [], a.get("action") or "done", a.get("new_date") or ""),
+    "curing_tasks": lambda sc, ph, a: {"curing_tasks": actions.curing_tasks(sc, a.get("who") or "")},
+    "prepare_curing_update": lambda sc, ph, a: actions.prepare_curing_update(
+        sc, ph, a.get("task_id"), a.get("link"), a.get("completion_date") or "", a.get("curing_type") or "",
+        a.get("tower_incharge") or "", a.get("start_date") or "", a.get("days")),
+    "qsh_tasks": lambda sc, ph, a: {"qsh_tasks": actions.qsh_tasks(sc, a.get("who") or "")},
+    "prepare_qsh_update": lambda sc, ph, a: actions.prepare_qsh_update(
+        sc, ph, a.get("qsh_id"), a.get("step"), a.get("planned_date") or "", a.get("remarks") or "",
+        bool(a.get("attach_last_file"))),
+    "pms_tasks": lambda sc, ph, a: {"pms_tasks": actions.pms_tasks(sc, a.get("who") or "")},
+    "prepare_pms_entry": lambda sc, ph, a: actions.prepare_pms_entry(sc, ph, a.get("task_id"), a.get("day"), a.get("value")),
 }
 
 

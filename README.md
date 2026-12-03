@@ -118,6 +118,13 @@ code-defined statement after the yes. A prepared action expires after
 | FMS raise | anyone the FMS allows to raise | The bot asks for the FMS's own required fields, then runs the FMS Engine's `fms_raise`. Files sent on WhatsApp become attachments. The first doer is notified. |
 | FMS submit | the step's doer; full access for any step | Lists the step's decisions and fields, then runs `fms_submit` (branches, next doer, deadlines, audit as on the portal). The next doer is notified. |
 | Leave | everyone | Checked with HRMS People's own rules (`policy.py`), written to HRMS (`leave_request`, days, approval, encumbered balance, notification) and mirrored to Intrasite `leave_applications`. Goes to the reporting manager / HOD for approval. |
+| Support ticket close / cancel / extend | close: raiser or solver; cancel / extend: solver or their HOD; full access: any | Same writes as the portal's `/close_ticket` and ticket API (status, times, `ticket_extension_history`); raiser and solver are told. |
+| Checklist done | the item's doer (as on the portal); full access: anyone's | `checklist_data` actual date, On Time / Delayed and delay, `done_by`. Several at once. |
+| Delegation complete / revise | own or team's; full access: anyone's | The portal's `/api/delegation_update` statements: complete, or revise into the 2nd/3rd slot in the same week, or shift to a new row, with `delegation_task_history`. |
+| MOM | the action item's doer; full access: anyone's | `mom.tasks` status `done` + `actual_done_time`, or a new revision date. |
+| PMS daily actual | the task's owner (`emp_id`); full access: anyone's | Fills day 1-7 of `PMS_PHE_2025_2026.First_Entry_From` and recomputes total and balance. A passed, never-filled day stays locked, except for the portal's PMS exception IDs. |
+| Process Sheet: Curing | supervisor; full access and the curing all-data users: any | Link 1 completion (type, tower in-charge), link 2 curing start, link 3 daily days. |
+| Process Sheet: QSH | tower in-charge or raiser; full access and QSH admins: any | Planned date → actual remarks → closure photos sent on WhatsApp (stored under `static/uploads/qsh/`) → Upload Done. Final approval stays on the portal. |
 | Leave handover | HOD of the applicant | After a leave is applied, the HOD gets a WhatsApp listing the applicant's open checklist items in the leave window, open delegations due before the leave ends and open tickets they solve. The HOD replies with who takes over (or "skip"); after their yes the items move and both people are told. FMS steps are not moved. |
 
 Writes need the deployed bot (MySQL reachable with `MYSQL_*`); on a laptop the
