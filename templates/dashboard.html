@@ -21,7 +21,17 @@
 
   <div class="card accent">
     <h2>Alcove data (alcove_mcp_server)</h2>
-    {% if mcp %}
+    {% if mcp and mcp.static %}
+      {% if mcp.error %}
+        <span class="pill bad">Service token rejected</span>
+        <p class="muted">{{ mcp.error }}<br>Check MCP_TOKEN, and that the MCP server runs with
+          ALCOVE_MCP_ALLOW_STATIC_TOKENS=1.</p>
+      {% else %}
+        <span class="pill ok">Connected (service token)</span>
+        <p class="muted">as {{ mcp.email }}{% if mcp.role %} · role {{ mcp.role }}{% endif %}<br>
+          No sign-in needed; survives MCP server restarts.</p>
+      {% endif %}
+    {% elif mcp %}
       <span class="pill ok">Connected</span>
       <p class="muted">as {{ mcp.email }}{% if mcp.role %} · role {{ mcp.role }}{% endif %}
         {% if mcp.connected_at %}<br>since {{ mcp.connected_at|ts }}{% endif %}</p>

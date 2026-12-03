@@ -15,8 +15,14 @@ the bot narrows every answer itself: see tasks.py, which only ever queries
 the asker's own employee code and the codes reporting to them.
 
 Tokens are encrypted at rest (Fernet, key derived from SECRET_KEY). The MCP
-server holds its tokens in memory, so after it restarts the stored token is
-dead: calls raise NotConnected and the dashboard asks for Connect again.
+server holds its OAuth tokens in memory, so after it restarts the stored
+token is dead: calls raise NotConnected and the dashboard asks for Connect.
+
+SERVICE TOKEN (preferred, no sign-in): set MCP_TOKEN to a static token minted
+on the MCP host for the owner's principal (`tathagata`, analytics3@, role
+executive): manage_tokens.py issue tathagata. The server keeps those on disk,
+so they survive its restarts; the OAuth flow above is then unused. The token
+is used only after whoami confirms it is MCP_EXPECTED_EMAIL, as with OAuth.
 """
 
 import base64
@@ -179,8 +185,35 @@ def disconnect():
     store.delete(_K_TOKEN)
 
 
+_static_who = {}
+
+
+def static_mode():
+    return bool(config.MCP_TOKEN)
+
+
 def connection():
-    """{'email', 'role', 'connected_at'} or None."""
+    """{'email', 'role', 'connected_at', 'static'} or None."""
+    if static_mode():
+        if not _static_who or time.time() - _static_who.get("_at", 0) > 600:
+            try:
+                who = _tool_call_raw(config.MCP_TOKEN, "whoami", {})
+                _static_who.clear()
+                _static_who.update(who if isinstance(who, dict) else {}, _at=time.time(), error=None)
+            except Exception as exc:  # noqa: BLE001 - shown on the dashboard
+                _static_who.clear()
+                _static_who.update(_at=time.time(), error=(
+                    "The MCP server refused MCP_TOKEN (401): wrong, expired or revoked token, "
+                    "or static tokens are off on the server." if isinstance(exc, NotConnected)
+                    else str(exc)[:200]))
+        if _static_who.get("error"):
+            return {"static": True, "error": _static_who["error"], "email": None, "role": None}
+        if (_static_who.get("email") or "").lower() != config.MCP_EXPECTED_EMAIL:
+            return {"static": True, "email": None, "role": None,
+                    "error": f"MCP_TOKEN belongs to {_static_who.get('email') or 'another principal'}, "
+                             f"but the bot may only use {config.MCP_EXPECTED_EMAIL}."}
+        return {"static": True, "email": _static_who.get("email"),
+                "role": _static_who.get("role"), "connected_at": None}
     row = store.get(_K_TOKEN)
     if not row:
         return None
@@ -191,6 +224,11 @@ _refresh_lock = threading.Lock()
 
 
 def _access_token():
+    if static_mode():
+        c = connection()                      # whoami, cached 10 minutes
+        if c.get("error"):
+            raise NotConnected(c["error"])
+        return config.MCP_TOKEN
     with _refresh_lock:
         row = store.get(_K_TOKEN)
         if not row:

@@ -54,6 +54,11 @@ MCP_PATH = _env("MCP_PATH", "/mcp")
 # The mailbox the bot signs in to the MCP server as. It must be a principal in
 # alcove_mcp_server/policy.yaml with the `executive` role (run_query).
 MCP_EXPECTED_EMAIL = _env("MCP_EXPECTED_EMAIL", "analytics3@alcoverealty.in").lower()
+# Service token (no sign-in): a static bearer token minted on the MCP server
+# with manage_tokens.py for MCP_EXPECTED_EMAIL's principal (`tathagata`). When set, the OAuth
+# Connect flow is not used at all and a restart of the MCP server does not
+# disconnect the bot. Needs ALCOVE_MCP_ALLOW_STATIC_TOKENS=1 on that server.
+MCP_TOKEN = _env("MCP_TOKEN")
 
 # ── Direct MySQL (read-only) ──────────────────────────────────────────────
 # auto: MySQL when configured and reachable, else the MCP server.

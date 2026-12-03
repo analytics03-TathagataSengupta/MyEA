@@ -87,7 +87,7 @@ not even offered to anyone else.
 | | When | How |
 |---|---|---|
 | Direct MySQL | `MYSQL_*` is set and the database accepts this machine | Every session is forced read-only, only one `SELECT` is allowed per call, and each statement has a 20 s limit. |
-| alcove_mcp_server | Otherwise, or `DATA_SOURCE=mcp` | Signed in once as `MCP_EXPECTED_EMAIL` (executive role). Every query is audited on the MCP server. |
+| alcove_mcp_server | Otherwise, or `DATA_SOURCE=mcp` | With `MCP_TOKEN` set: a static token for `MCP_EXPECTED_EMAIL` (principal `tathagata`), so there's no sign-in and an MCP restart doesn't disconnect the bot. Without it: signed in once as `MCP_EXPECTED_EMAIL` (OAuth). Every query is audited on the MCP server. |
 
 `DATA_SOURCE=auto` (the default) tries MySQL first and falls back to the MCP
 server for a minute whenever MySQL can't be reached. The `twcapp` login is
