@@ -82,8 +82,14 @@ VOICE_REPLY = _flag("VOICE_REPLY", "1")          # answer a voice note with a vo
 # Phones (country code, digits only, comma-separated) that may ask about ANY
 # employee. Everyone else sees only themselves and the people reporting to them.
 ADMIN_PHONES = {p.strip().lstrip("+") for p in _env("ADMIN_PHONES").split(",") if p.strip()}
-# The linked number is a real person's WhatsApp, so the bot stays silent for
-# unknown numbers and for chat that isn't about work tasks.
+# Only messages carrying this tag reach the bot (case-insensitive). Anything
+# else on the number is the owner's own chat: not answered, not logged, never
+# sent to an AI model. Empty = every message is considered (not recommended).
+TRIGGER_TAG = _env("TRIGGER_TAG", "#Alcove")
+# A voice note cannot carry a tag, so one is accepted only within this many
+# minutes after the same person sent a tagged text. 0 = no voice notes.
+VOICE_AFTER_TAG_MIN = int(_env("VOICE_AFTER_TAG_MIN", "5") or 0)
+# For untagged traffic (TRIGGER_TAG empty) only: answer unknown numbers?
 REPLY_TO_UNKNOWN = _flag("REPLY_TO_UNKNOWN", "0")
 HISTORY_TURNS = int(_env("HISTORY_TURNS", "6"))   # prior exchanges kept per chat
 HISTORY_MAX_AGE_MIN = int(_env("HISTORY_MAX_AGE_MIN", "120"))

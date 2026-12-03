@@ -12,7 +12,9 @@ One inbound WhatsApp message → (maybe) one answer.
 """
 
 import logging
+import re
 import threading
+import time
 from datetime import datetime, timezone
 
 import assistant
@@ -34,6 +36,23 @@ AMBIGUOUS_MSG = ("This number is registered to more than one employee, so I can'
 
 # One answer at a time per chat keeps follow-ups in order.
 MAX_AGE_S = 15 * 60          # never answer a message older than this
+_TAG_RE = (re.compile(r"(?<![\w#])" + re.escape(config.TRIGGER_TAG) + r"\b", re.IGNORECASE)
+           if config.TRIGGER_TAG else None)
+NO_VOICE_MSG = ("Voice notes need a working speech service, which isn't set up yet. "
+                "Please type your question with #Alcove.")
+
+
+def tag_present(text):
+    return bool(_TAG_RE and _TAG_RE.search(text or ""))
+
+
+def strip_tag(text):
+    return _TAG_RE.sub(" ", text).strip() if _TAG_RE else (text or "").strip()
+
+
+def _voice_window_open(phone):
+    t = store.get("tag." + phone)
+    return bool(t and config.VOICE_AFTER_TAG_MIN and time.time() - t < config.VOICE_AFTER_TAG_MIN * 60)
 
 _chat_locks = {}
 _chat_locks_guard = threading.Lock()
@@ -72,33 +91,57 @@ def handle_message(msg):
 
     mtype = msg.get("type")
     kind = "voice" if mtype in ("voice", "audio") else ("text" if mtype == "text" else "other")
+    # The trigger. Everything without it is the owner's own chat: return
+    # before anything is stored, logged or sent to a model.
+    if _TAG_RE:
+        if kind == "text":
+            if not tag_present(msg.get("text")):
+                return
+        elif kind == "voice":
+            if not _voice_window_open(phone):
+                return
+        else:
+            return
+    elif kind == "other":
+        return
+    invoked = bool(_TAG_RE)
     name = chat.get("displayName") or ""
     if not store.claim_message(wa_key, phone, name, kind):
         return                                   # already handled
-    if kind == "other":
-        store.finish_message(wa_key, outcome="ignored", detail=f"type {mtype}")
-        return
+    if kind == "text" and _TAG_RE:
+        store.put("tag." + phone, time.time())   # opens the voice-note window
 
     with _lock_for(phone):
         try:
-            _answer(msg, wa_key, phone, kind)
+            _answer(msg, wa_key, phone, kind, invoked)
         except Exception as exc:  # noqa: BLE001 - logged; never crash the poller
             log.exception("message %s failed", wa_key)
             store.finish_message(wa_key, outcome="error", detail=str(exc)[:500])
+    return
 
 
-def _answer(msg, wa_key, phone, kind):
+
+def _say(to, wa_key, text, detail):
+    whatsapp.send_text(to, text, f"ea-{wa_key}", reply_to=wa_key)
+    store.finish_message(wa_key, outcome="replied", reply=text, detail=detail)
+
+
+def _answer(msg, wa_key, phone, kind, invoked):
+    """invoked: the asker addressed the bot with the trigger tag, so every
+    outcome gets a reply. Without a tag (TRIGGER_TAG empty) the bot stays
+    silent rather than answer someone's personal chat."""
     to = phone
 
-    # Who is asking. Without the data server we cannot know, so we stay
-    # silent unless the message is plainly text to a known chat; a polite
-    # notice would go to every personal contact too.
     try:
         person = tasks.identify(phone)
     except mcp_client.NotConnected:
+        if invoked:
+            return _say(to, wa_key, NOT_CONNECTED_MSG, "MCP not connected")
         store.finish_message(wa_key, outcome="silent", detail="MCP not connected")
         return
     if not person:
+        if invoked:
+            return _say(to, wa_key, UNKNOWN_MSG, "unknown number")
         if config.REPLY_TO_UNKNOWN:
             whatsapp.send_text(to, UNKNOWN_MSG, f"ea-{wa_key}", reply_to=wa_key)
             store.finish_message(wa_key, outcome="replied", reply=UNKNOWN_MSG, detail="unknown number")
@@ -106,6 +149,9 @@ def _answer(msg, wa_key, phone, kind):
             store.finish_message(wa_key, outcome="silent", detail="unknown number")
         return
     if person.get("ambiguous"):
+        if invoked:
+            return _say(to, wa_key, AMBIGUOUS_MSG,
+                        "number on several employees: " + ", ".join(person["candidates"]))
         store.finish_message(wa_key, outcome="silent",
                              detail="number on several employees: " + ", ".join(person["candidates"]))
         return
@@ -114,16 +160,18 @@ def _answer(msg, wa_key, phone, kind):
     # The question as text.
     if kind == "voice":
         if not config.OPENAI_API_KEY:
-            store.finish_message(wa_key, outcome="silent", detail="voice note, no OPENAI_API_KEY")
-            return
+            return _say(to, wa_key, NO_VOICE_MSG, "voice note, no OPENAI_API_KEY")
         audio, mime = whatsapp.download_media(msg)
-        text = voice.transcribe(audio, mime)
+        try:
+            text = voice.transcribe(audio, mime)
+        except Exception as exc:  # noqa: BLE001 - bad key, quota, unreadable audio
+            log.warning("transcription failed: %s", exc)
+            return _say(to, wa_key, NO_VOICE_MSG, f"transcription failed: {str(exc)[:150]}")
     else:
-        text = (msg.get("text") or "").strip()
+        text = strip_tag(msg.get("text") or "")
     store.finish_message(wa_key, text_in=text)
     if not text:
-        store.finish_message(wa_key, outcome="silent", detail="empty")
-        return
+        text = "(The asker sent only the tag, no question.)"
     quoted = (msg.get("quoted") or {}).get("text")
     if quoted:
         text = f"(Replying to: \"{quoted[:300]}\")\n{text}"
@@ -131,11 +179,9 @@ def _answer(msg, wa_key, phone, kind):
     scope = tasks.scope_for(person, phone)
     history = store.get_history(phone, config.HISTORY_TURNS, config.HISTORY_MAX_AGE_MIN)
     try:
-        ans = assistant.answer(scope, text, history, was_voice=(kind == "voice"))
+        ans = assistant.answer(scope, text, history, was_voice=(kind == "voice"), invoked=invoked)
     except mcp_client.NotConnected:
-        whatsapp.send_text(to, NOT_CONNECTED_MSG, f"ea-{wa_key}", reply_to=wa_key)
-        store.finish_message(wa_key, outcome="replied", reply=NOT_CONNECTED_MSG, detail="MCP not connected")
-        return
+        return _say(to, wa_key, NOT_CONNECTED_MSG, "MCP not connected")
 
     if ans.silent:
         store.finish_message(wa_key, outcome="silent", detail=ans.reason[:300])
@@ -160,12 +206,17 @@ def _answer(msg, wa_key, phone, kind):
 def simulate(phone, text):
     """Dashboard test box: run the whole pipeline for a typed question without
     sending anything on WhatsApp. Returns (person, Answer)."""
+    if _TAG_RE and not tag_present(text):
+        from assistant import Answer
+        return {"name": "(not checked)", "emp_code": "-", "designation": ""}, Answer(
+            silent=True, reason=f"no {config.TRIGGER_TAG} tag: the bot ignores this message completely")
+    text = strip_tag(text) or "(The asker sent only the tag, no question.)"
     person = tasks.identify(phone)
     if not person or person.get("ambiguous"):
         return person, None
     scope = tasks.scope_for(person, phone)
     history = store.get_history("sim-" + phone, config.HISTORY_TURNS, config.HISTORY_MAX_AGE_MIN)
-    ans = assistant.answer(scope, text, history)
+    ans = assistant.answer(scope, text, history, invoked=bool(_TAG_RE))
     if not ans.silent:
         store.add_history("sim-" + phone, "user", text)
         store.add_history("sim-" + phone, "assistant", ans.text)

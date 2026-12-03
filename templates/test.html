@@ -3,7 +3,8 @@
 {% block body %}
 <h1>Test a question</h1>
 <p class="muted">Runs exactly what a WhatsApp message would (who the number belongs to, their scope, the answer in their
-language) but sends nothing. Try “aaj mera kya pending hai”, “amar ei soptaher baki kaj”, “আমার আজকের কাজ”, “मेरी टीम के delayed tasks”.</p>
+language) but sends nothing. Only messages containing <strong>{{ config_tag }}</strong> reach the bot. Try “#Alcove aaj mera kya pending hai”,
+“#Alcove amar ei soptaher baki kaj”, “#Alcove আমার আজকের কাজ”, “#Alcove मेरी टीम के delayed tasks”.</p>
 <form method="post" class="card" style="max-width:720px">
   <input type="hidden" name="csrf" value="{{ session.csrf }}">
   <label for="phone">Asker's WhatsApp number</label>

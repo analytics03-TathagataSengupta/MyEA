@@ -253,7 +253,8 @@ def test():
         except Exception as exc:  # noqa: BLE001
             logging.exception("test failed")
             result = {"error": str(exc)[:500]}
-    return render_template("test.html", result=result, phone=phone, question=question)
+    return render_template("test.html", result=result, phone=phone, question=question,
+                           config_tag=config.TRIGGER_TAG or "(any message)")
 
 
 # ── phone overrides ─────────────────────────────────────────────────────────

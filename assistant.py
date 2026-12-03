@@ -139,7 +139,13 @@ def _run_tool(scope, name, args):
     raise ValueError(f"unknown tool {name}")
 
 
-def answer(scope, message_text, history, was_voice=False):
+INVOKED_NOTE = ("The asker addressed you directly with the #Alcove tag, so you must reply (never "
+                "stay_silent). If the message is not about their work tasks, say briefly and politely, "
+                "in their language, that you answer questions about their tasks, with one example that "
+                "starts with #Alcove (e.g. \"#Alcove aaj ka pending kya hai?\").")
+
+
+def answer(scope, message_text, history, was_voice=False, invoked=False):
     """Runs the tool loop. Returns an Answer (possibly silent)."""
     me = scope.me
     t_now = tasks.now()
@@ -149,6 +155,7 @@ def answer(scope, message_text, history, was_voice=False):
         f"{'anyone (admin number)' if scope.all_access else len(scope.codes)}. "
         f"Now: {t_now:%A %d %b %Y, %H:%M} (Kolkata). "
         f"The question arrived as a {'voice note (transcript below)' if was_voice else 'text message'}."
+        + (f" {INVOKED_NOTE}" if invoked else "")
     )
     messages = list(history) + [{"role": "user", "content": f"[{context}]\n\n{message_text}"}]
 
@@ -165,6 +172,9 @@ def answer(scope, message_text, history, was_voice=False):
             fallbacks="default",
         )
         if resp.stop_reason == "refusal":
+            if invoked:
+                return Answer(text="Sorry, I can't help with that. Ask me about your tasks, "
+                                   "e.g. \"#Alcove what is pending today?\"")
             return Answer(silent=True, reason="model declined")
         if resp.stop_reason == "pause_turn":
             messages.append({"role": "assistant", "content": resp.content})
@@ -173,8 +183,16 @@ def answer(scope, message_text, history, was_voice=False):
         calls = [b for b in resp.content if b.type == "tool_use"]
         final = next((c for c in calls if c.name in ("reply", "stay_silent")), None)
         if final is not None:
-            if final.name == "stay_silent":
+            if final.name == "stay_silent" and not invoked:
                 return Answer(silent=True, reason=(final.input or {}).get("reason", ""))
+            if final.name == "stay_silent":
+                # Tagged messages always get an answer; ask once more for one.
+                messages.append({"role": "assistant", "content": resp.content})
+                messages.append({"role": "user", "content": [{
+                    "type": "tool_result", "tool_use_id": final.id, "is_error": True,
+                    "content": "Not allowed: the asker used #Alcove, so call reply with a short, "
+                               "polite answer in their language."}]})
+                continue
             inp = final.input or {}
             text = (inp.get("text") or "").strip()
             if not text:
