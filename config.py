@@ -71,6 +71,15 @@ MYSQL_SSL_CA = _env("MYSQL_SSL_CA")
 MYSQL_SSL_CERT = _env("MYSQL_SSL_CERT")
 MYSQL_SSL_KEY = _env("MYSQL_SSL_KEY")
 
+# Write path (writes.py / actions.py): delegations, tickets, FMS raise and
+# submit, leave, task transfer. 0 = read-only bot.
+WRITES_ENABLED = _flag("WRITES_ENABLED", "1")
+# The intrasite, for its support-ticket API (/api/support_ticket/create).
+INTRASITE_URL = _env("INTRASITE_URL", "https://togetherwecan.alcoverealty.in").rstrip("/")
+ST_API_KEY = _env("ST_API_KEY")
+# A pending action waits this long for the asker's "yes".
+CONFIRM_TTL_MIN = int(_env("CONFIRM_TTL_MIN", "30") or 30)
+
 # ── Claude (conversation) ─────────────────────────────────────────────────
 ANTHROPIC_API_KEY = _env("ANTHROPIC_API_KEY")
 CLAUDE_MODEL = _env("CLAUDE_MODEL", "claude-opus-5-5")

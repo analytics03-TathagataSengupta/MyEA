@@ -24,11 +24,13 @@ import re
 
 import anthropic
 
+import actions
 import attachments
 import config
 import mcp_client
 import pdf_report
 import tasks
+import writes
 
 log = logging.getLogger("assistant")
 _client = None
@@ -87,6 +89,24 @@ WHATSAPP STYLE
 "• Task name: due 18:00" grouped by person when several people. Say how many more if cut.
 - *bold* with single asterisks only; no markdown tables, headers or links.
 - Say the period you used. If a source failed, say that list may be incomplete.
+
+DOING THINGS (they change the portals, so the asker must confirm)
+- Delegate a task (prepare_delegation): to themselves or anyone under them (HOD: their team; EA: \
+their director's doers; full access: anyone). Raise a support ticket (prepare_ticket) on any \
+colleague. Raise an FMS task (fms_raisable → fms_raise_form → prepare_fms_raise) or submit their \
+FMS step (get_fms_pending gives db + task_id → fms_step_form → prepare_fms_submit). Apply for \
+leave for themselves (leave_types → prepare_leave). Look up a colleague (directory_search).
+- Ask for every REQUIRED field the form tools list (and decision / remark / attachment rules) \
+before calling a prepare_ tool; ask briefly, a few fields at a time, in their language. Turn \
+"tomorrow 5 pm" into YYYY-MM-DD HH:MM yourself using Now.
+- A prepare_ tool only stores the action. Then reply with its summary and ask them to reply YES \
+to confirm or NO to cancel. Never say it is done, saved or sent before that: the bot itself \
+saves it when they reply yes. If they change a detail, call the prepare_ tool again.
+- Files: if they want to attach a document or photo, they send it on WhatsApp first; then set \
+attach_last_file=true.
+- If the context lists a leave handover waiting for this person (they are the HOD), their \
+message is probably the answer: call prepare_handover with that id and the person they name \
+(or 'skip').
 
 FINISH every turn by calling exactly one of: reply (with the message text) or stay_silent. \
 When the question came as a voice note, also give spoken_text in reply: the same answer for \
@@ -239,6 +259,54 @@ TOOLS = [
 ]
 
 
+WHO = {"type": "string", "description": "Employee code, or part of the name."}
+DUE = {"type": "string", "description": "YYYY-MM-DD HH:MM (or YYYY-MM-DD)."}
+ATTACH = {"type": "boolean", "description": "Attach the file the asker last sent on WhatsApp."}
+VALUES = {"type": "object", "description": "Form answers keyed by field key (from the form tool).",
+          "additionalProperties": True}
+ACTION_TOOLS = [
+    {"name": "directory_search", "description": "Employee directory: name, code, designation, department, company, location, official email, office phone, HOD, reporting manager and director. Search by name, code, department or designation.",
+     "input_schema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"], "additionalProperties": False}},
+    {"name": "prepare_delegation", "description": "Prepare a new delegation task (asks the asker to confirm).",
+     "input_schema": {"type": "object", "properties": {"who": WHO, "task_name": {"type": "string"}, "due": DUE, "remarks": {"type": "string"}},
+                      "required": ["who", "task_name", "due"], "additionalProperties": False}},
+    {"name": "prepare_ticket", "description": "Prepare a support ticket raised by the asker on a colleague (the solver).",
+     "input_schema": {"type": "object", "properties": {"solver": WHO, "task_name": {"type": "string"}, "due": DUE},
+                      "required": ["solver", "task_name", "due"], "additionalProperties": False}},
+    {"name": "fms_raisable", "description": "The FMS the asker may raise a new task in.",
+     "input_schema": {"type": "object", "properties": {}, "additionalProperties": False}},
+    {"name": "fms_raise_form", "description": "Fields needed to raise a task in one FMS (required flags, options).",
+     "input_schema": {"type": "object", "properties": {"fms_key": {"type": "string"}}, "required": ["fms_key"], "additionalProperties": False}},
+    {"name": "prepare_fms_raise", "description": "Prepare raising a new FMS task.",
+     "input_schema": {"type": "object", "properties": {"fms_key": {"type": "string"}, "task_name": {"type": "string"},
+                                                        "project": {"type": "string"}, "values": VALUES,
+                                                        "remark": {"type": "string"}, "attach_last_file": ATTACH},
+                      "required": ["fms_key", "task_name"], "additionalProperties": False}},
+    {"name": "fms_step_form", "description": "What submitting the current step of an FMS task needs: decisions, remark/attachment rules, form fields. db and task_id come from get_fms_pending.",
+     "input_schema": {"type": "object", "properties": {"db": {"type": "string"}, "task_id": {"type": "string"}},
+                      "required": ["db", "task_id"], "additionalProperties": False}},
+    {"name": "prepare_fms_submit", "description": "Prepare submitting the current step of an FMS task.",
+     "input_schema": {"type": "object", "properties": {"db": {"type": "string"}, "task_id": {"type": "string"},
+                                                        "decision": {"type": "string"}, "remark": {"type": "string"},
+                                                        "values": VALUES, "attach_last_file": ATTACH},
+                      "required": ["db", "task_id"], "additionalProperties": False}},
+    {"name": "leave_types", "description": "Leave types the asker can apply for, with their available balance.",
+     "input_schema": {"type": "object", "properties": {}, "additionalProperties": False}},
+    {"name": "prepare_leave", "description": "Prepare the asker's own leave application (HRMS rules apply).",
+     "input_schema": {"type": "object", "properties": {"leave_code": {"type": "string"},
+                                                        "from_date": {"type": "string", "description": "YYYY-MM-DD"},
+                                                        "to_date": {"type": "string", "description": "YYYY-MM-DD"},
+                                                        "portion": {"type": "string", "enum": ["full", "first_half", "second_half"]},
+                                                        "reason": {"type": "string"}, "address_on_leave": {"type": "string"},
+                                                        "contact_number": {"type": "string"}},
+                      "required": ["leave_code", "from_date", "to_date", "reason"], "additionalProperties": False}},
+    {"name": "prepare_handover", "description": "As the HOD: hand over a leave applicant's open work (from the handover request in the context) to someone, or 'skip'.",
+     "input_schema": {"type": "object", "properties": {"handover_id": {"type": "string"}, "to_who": {"type": "string"},
+                                                        "kinds": {"type": "array", "items": {"type": "string", "enum": ["checklist", "delegation", "ticket"]}}},
+                      "required": ["handover_id", "to_who"], "additionalProperties": False}},
+]
+
+
 # Full access only (access.py): free-form, read-only, through alcove_mcp_server
 # so its own guard, redaction and audit apply. Never offered to anyone else.
 _SQL_PROPS = {
@@ -274,10 +342,11 @@ _TOOL_ORDER = [t["name"] for t in TOOLS]
 
 def tools_for(scope):
     if not scope.all_access:
-        return TOOLS
+        i = _TOOL_ORDER.index("make_pdf")
+        return TOOLS[:i] + ACTION_TOOLS + TOOLS[i:]
     # Data tools before reply/stay_silent so the tool list stays a stable prefix for caching.
     i = _TOOL_ORDER.index("make_pdf")
-    return TOOLS[:i] + FULL_TOOLS + TOOLS[i:]
+    return TOOLS[:i] + ACTION_TOOLS + FULL_TOOLS + TOOLS[i:]
 
 
 class Answer:
@@ -300,7 +369,34 @@ def _pdf_name(name, title):
     return (base[:60] or "Alcove_report") + ".pdf"
 
 
+_ACTIONS = {
+    "directory_search": lambda sc, ph, a: {"people": actions.directory(a.get("query"))},
+    "prepare_delegation": lambda sc, ph, a: actions.prepare_delegation(sc, ph, a.get("who"), a.get("task_name"),
+                                                                       a.get("due"), a.get("remarks") or ""),
+    "prepare_ticket": lambda sc, ph, a: actions.prepare_ticket(sc, ph, a.get("solver"), a.get("task_name"), a.get("due")),
+    "fms_raisable": lambda sc, ph, a: {"fms": actions.fms_raisable(sc)},
+    "fms_raise_form": lambda sc, ph, a: actions.fms_raise_form(sc, a.get("fms_key")),
+    "prepare_fms_raise": lambda sc, ph, a: actions.prepare_fms_raise(
+        sc, ph, a.get("fms_key"), a.get("task_name"), a.get("project") or "", a.get("values") or {},
+        a.get("remark") or "", bool(a.get("attach_last_file"))),
+    "fms_step_form": lambda sc, ph, a: actions.fms_step_form(sc, a.get("db"), a.get("task_id")),
+    "prepare_fms_submit": lambda sc, ph, a: actions.prepare_fms_submit(
+        sc, ph, a.get("db"), a.get("task_id"), a.get("decision") or "", a.get("remark") or "",
+        a.get("values") or {}, bool(a.get("attach_last_file"))),
+    "leave_types": lambda sc, ph, a: {"types": actions.leave_types(sc)},
+    "prepare_leave": lambda sc, ph, a: actions.prepare_leave(
+        sc, ph, a.get("leave_code"), a.get("from_date"), a.get("to_date"), a.get("portion") or "full",
+        a.get("reason") or "", a.get("address_on_leave") or "", a.get("contact_number") or ""),
+    "prepare_handover": lambda sc, ph, a: actions.prepare_handover(sc, ph, a.get("handover_id"), a.get("to_who"),
+                                                                   a.get("kinds")),
+}
+
+
 def _run_tool(scope, name, args, state):
+    if name in _ACTIONS:
+        if not state.get("phone"):
+            raise tasks.ScopeError("This can only be done from WhatsApp.")
+        return _ACTIONS[name](scope, state["phone"], args)
     if name == "make_pdf":
         data = pdf_report.build(args.get("title") or "Alcove report", args.get("subtitle") or "",
                                 args.get("sections") or [],
@@ -351,7 +447,8 @@ INVOKED_NOTE = ("The asker addressed you directly with the {tag} tag, so you mus
                 "starts with {tag} (e.g. \"{tag} aaj ka pending kya hai?\").")
 
 
-def answer(scope, message_text, history, was_voice=False, invoked=False):
+def answer(scope, message_text, history, was_voice=False, invoked=False, phone=None, pending=None,
+           handovers=None, has_file=False):
     """Runs the tool loop. Returns an Answer (possibly silent)."""
     me = scope.me
     t_now = tasks.now()
@@ -362,10 +459,14 @@ def answer(scope, message_text, history, was_voice=False, invoked=False):
         f"Now: {t_now:%A %d %b %Y, %H:%M} (Kolkata). "
         f"The question arrived as a {'voice note (transcript below)' if was_voice else 'text message'}."
         + (" " + INVOKED_NOTE.format(tag=config.TRIGGER_TAG) if invoked else "")
+        + (f" Waiting for their YES/NO on: {pending['summary']!r}." if pending else "")
+        + (f" Leave handovers waiting for THIS person's answer as HOD: {json.dumps(handovers)}." if handovers else "")
+        + (" They have sent a file on WhatsApp in the last few minutes (usable with attach_last_file)."
+           if has_file else "")
     )
     messages = list(history) + [{"role": "user", "content": f"[{context}]\n\n{message_text}"}]
     tools = tools_for(scope)
-    state = {"pdf": None, "files": [], "allowed_files": set()}
+    state = {"pdf": None, "files": [], "allowed_files": set(), "phone": phone}
 
     def done(ans):
         if not ans.silent:
@@ -427,7 +528,8 @@ def answer(scope, message_text, history, was_voice=False, invoked=False):
                 out = _run_tool(scope, c.name, c.input or {}, state)
                 results.append({"type": "tool_result", "tool_use_id": c.id,
                                 "content": json.dumps(out, default=str, ensure_ascii=False)[:60000]})
-            except (tasks.ScopeError, mcp_client.MCPError, attachments.AttachmentError) as exc:
+            except (tasks.ScopeError, mcp_client.MCPError, attachments.AttachmentError,
+                    writes.WriteError) as exc:
                 results.append({"type": "tool_result", "tool_use_id": c.id, "is_error": True,
                                 "content": str(exc)})
             except Exception as exc:  # noqa: BLE001 - the model explains the failure

@@ -18,6 +18,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
+import actions
 import assistant
 import config
 import mcp_client
@@ -90,6 +91,13 @@ def handle_message(msg):
 
     mtype = msg.get("type")
     kind = "voice" if mtype in ("voice", "audio") else ("text" if mtype == "text" else "other")
+    if kind == "other" and mtype in ("image", "document", "video") and not _TAG_RE:
+        # A file for a later "attach it" (FMS raise / submit): remembered for
+        # an active employee only, nothing sent to a model, nothing logged.
+        _stash_media(msg, phone)
+        if not (msg.get("text") or "").strip():
+            return
+        kind = "text"                        # a caption is a message too
     # The trigger. Everything without it is the owner's own chat: return
     # before anything is stored, logged or sent to a model.
     if _TAG_RE:
@@ -118,6 +126,19 @@ def handle_message(msg):
             store.finish_message(wa_key, outcome="error", detail=str(exc)[:500])
     return
 
+
+
+def _stash_media(msg, phone):
+    try:
+        who = tasks.identify(phone)
+        if not who or who.get("ambiguous"):
+            return
+    except Exception:  # noqa: BLE001 - data unreachable: just don't stash
+        return
+    media = msg.get("media") or {}
+    ext = {"image": "jpg", "video": "mp4"}.get(msg.get("type"), "pdf")
+    store.put("media." + phone, {"msg": msg, "at": time.time(),
+                                 "name": media.get("fileName") or f"whatsapp_{msg.get('type')}.{ext}"})
 
 
 def _say(to, wa_key, text, detail):
@@ -176,10 +197,26 @@ def _answer(msg, wa_key, phone, kind, invoked):
     if quoted:
         text = f"(Replying to: \"{quoted[:300]}\")\n{text}"
 
+    # A confirmation for a pending action is decided here, not by the model:
+    # only a plain yes saves anything.
+    pend = actions.pending(phone)
+    if pend and actions.is_yes(text):
+        result = actions.execute(phone) or "Nothing was pending."
+        store.add_history(phone, "user", text)
+        store.add_history(phone, "assistant", result)
+        return _say(to, wa_key, result, f"confirmed {pend['action']}")
+    if pend and actions.is_no(text):
+        actions.clear(phone)
+        store.add_history(phone, "user", text)
+        store.add_history(phone, "assistant", "Cancelled. Nothing was saved.")
+        return _say(to, wa_key, "Cancelled. Nothing was saved.", f"cancelled {pend['action']}")
+
     scope = tasks.scope_for(person, phone)
     history = store.get_history(phone, config.HISTORY_TURNS, config.HISTORY_MAX_AGE_MIN)
     try:
-        ans = assistant.answer(scope, text, history, was_voice=(kind == "voice"), invoked=invoked)
+        ans = assistant.answer(scope, text, history, was_voice=(kind == "voice"), invoked=invoked,
+                               phone=phone, pending=pend, handovers=actions.handovers_for(phone),
+                               has_file=bool(actions._media(phone)))
     except mcp_client.NotConnected:
         return _say(to, wa_key, NOT_CONNECTED_MSG, "MCP not connected")
 
@@ -229,9 +266,16 @@ def simulate(phone, text):
     person = tasks.identify(phone)
     if not person or person.get("ambiguous"):
         return person, None
+    sim = "sim-" + phone                      # Test page: its own pending slot, never writes
+    pend = actions.pending(sim)
+    if pend and (actions.is_yes(text) or actions.is_no(text)):
+        from assistant import Answer
+        out = actions.execute(sim, dry_run=True) if actions.is_yes(text) else (actions.clear(sim) or "Cancelled.")
+        return person, Answer(text=out)
     scope = tasks.scope_for(person, phone)
-    history = store.get_history("sim-" + phone, config.HISTORY_TURNS, config.HISTORY_MAX_AGE_MIN)
-    ans = assistant.answer(scope, text, history, invoked=bool(_TAG_RE))
+    history = store.get_history(sim, config.HISTORY_TURNS, config.HISTORY_MAX_AGE_MIN)
+    ans = assistant.answer(scope, text, history, invoked=bool(_TAG_RE), phone=sim, pending=pend,
+                           handovers=actions.handovers_for(phone))
     if not ans.silent:
         store.add_history("sim-" + phone, "user", text)
         store.add_history("sim-" + phone, "assistant", ans.text)
