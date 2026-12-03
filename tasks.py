@@ -534,7 +534,9 @@ def _fms_columns():
             try:
                 d = mcp_client.call_tool("describe_table", {"database": db, "table": "tasks"}) or {}
                 return db, {c.get("name") for c in d.get("columns", [])}
-            except mcp_client.MCPError:
+            except mcp_client.NotConnected:
+                raise
+            except Exception:  # noqa: BLE001 - one schema failing must not hide the rest
                 return db, set()
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(6) as ex:
@@ -580,10 +582,20 @@ def get_fms_pending(scope, who="me"):
     if len(codes) > 60:
         raise ScopeError("Too many people for one FMS lookup: name a person or a smaller group.")
     branches = [b for db, cols in sorted(_fms_columns().items()) if (b := _fms_branch(db, cols, codes))]
+    # The MCP server refuses statements over 8000 characters: pack the
+    # per-schema SELECTs into UNIONs that stay under that.
+    groups, cur = [], []
+    for br in branches:
+        if cur and len(" UNION ALL ".join(cur + [br])) > 7500:
+            groups.append(cur)
+            cur = []
+        cur.append(br)
+    if cur:
+        groups.append(cur)
     rows, errors = [], []
-    for i in range(0, len(branches), 25):          # one UNION per 25 schemas
+    for g in groups:
         try:
-            rows += _q(" UNION ALL ".join(branches[i:i + 25]), limit=2000)
+            rows += _q(" UNION ALL ".join(g), limit=2000)
         except mcp_client.NotConnected:
             raise
         except Exception as exc:  # noqa: BLE001
