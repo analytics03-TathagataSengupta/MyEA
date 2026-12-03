@@ -23,7 +23,7 @@
     <h2>Alcove data (alcove_mcp_server)</h2>
     {% if mcp and mcp.static %}
       {% if mcp.error %}
-        <span class="pill bad">Service token rejected</span>
+        <span class="pill bad">{{ 'Service token rejected' if mcp.refused else 'MCP server unreachable' }}</span>
         <p class="muted">{{ mcp.error }}<br>Check MCP_TOKEN, and that the MCP server runs with
           ALCOVE_MCP_ALLOW_STATIC_TOKENS=1.</p>
       {% else %}

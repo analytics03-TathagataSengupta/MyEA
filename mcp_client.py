@@ -25,6 +25,7 @@ so they survive its restarts; the OAuth flow above is then unused. The token
 is used only after whoami confirms it is MCP_EXPECTED_EMAIL, as with OAuth.
 """
 
+import logging
 import base64
 import hashlib
 import json
@@ -38,6 +39,8 @@ from cryptography.fernet import Fernet, InvalidToken
 
 import config
 import store
+
+log = logging.getLogger("mcp_client")
 
 PROTOCOL_VERSION = "2025-06-18"
 TIMEOUT = 60
@@ -195,19 +198,24 @@ def static_mode():
 def connection():
     """{'email', 'role', 'connected_at', 'static'} or None."""
     if static_mode():
-        if not _static_who or time.time() - _static_who.get("_at", 0) > 600:
+        ttl = 30 if _static_who.get("error") else 600     # a failure is re-checked soon
+        if not _static_who or time.time() - _static_who.get("_at", 0) > ttl:
             try:
                 who = _tool_call_raw(config.MCP_TOKEN, "whoami", {})
                 _static_who.clear()
                 _static_who.update(who if isinstance(who, dict) else {}, _at=time.time(), error=None)
             except Exception as exc:  # noqa: BLE001 - shown on the dashboard
                 _static_who.clear()
-                _static_who.update(_at=time.time(), error=(
+                refused = isinstance(exc, NotConnected)
+                _static_who.update(_at=time.time(), refused=refused, error=(
                     "The MCP server refused MCP_TOKEN (401): wrong, expired or revoked token, "
-                    "or static tokens are off on the server." if isinstance(exc, NotConnected)
-                    else str(exc)[:200]))
+                    "or static tokens are off on the server." if refused
+                    else f"MCP server not reachable just now ({type(exc).__name__}: {str(exc)[:160]}); "
+                         "retrying every 30 s."))
+                log.warning("MCP whoami failed: %s", exc)
         if _static_who.get("error"):
-            return {"static": True, "error": _static_who["error"], "email": None, "role": None}
+            return {"static": True, "error": _static_who["error"], "refused": _static_who.get("refused"),
+                    "email": None, "role": None}
         if (_static_who.get("email") or "").lower() != config.MCP_EXPECTED_EMAIL:
             return {"static": True, "email": None, "role": None,
                     "error": f"MCP_TOKEN belongs to {_static_who.get('email') or 'another principal'}, "
