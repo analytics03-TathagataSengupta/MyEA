@@ -101,6 +101,31 @@ server.
   * speech-to-text with `gpt-4o-transcribe`, which handles code-mixed speech
   * the spoken reply, with `gpt-4o-mini-tts` as an Ogg/Opus voice note
 
+## Doing things (writes)
+
+Besides answering, the bot can create records. Every write follows the same
+two steps: the bot shows a summary of exactly what it will save, and only a
+plain "yes" (haan / ha ji / hyan / ok / yes please…) saves it. "No" cancels.
+The model never writes: it only prepares; `actions.execute` runs a fixed,
+code-defined statement after the yes. A prepared action expires after
+`CONFIRM_TTL_MIN` minutes (30).
+
+| Feature | Who | What happens |
+|---|---|---|
+| Employee directory | everyone | Name, code, designation, department, office contact of any active employee. Personal fields (DOB, personal phone/email, address, salary, KYC, emergency contacts) are never shown. |
+| Delegation | EAs / Reporting Director for their doers, HODs for their team, full access for anyone | Row in `delegation_tasks` (`DEL-YYYYMMDD-NNNN`), same as `/new_delegation`; the doer gets a WhatsApp. Due date must be a future working day. |
+| Support ticket | everyone | Through Intrasite's `/api/support_ticket/create` (`ST_API_KEY`), to any active solver, due tomorrow or later. |
+| FMS raise | anyone the FMS allows to raise | The bot asks for the FMS's own required fields, then runs the FMS Engine's `fms_raise`. Files sent on WhatsApp become attachments. The first doer is notified. |
+| FMS submit | the step's doer; full access for any step | Lists the step's decisions and fields, then runs `fms_submit` (branches, next doer, deadlines, audit as on the portal). The next doer is notified. |
+| Leave | everyone | Checked with HRMS People's own rules (`policy.py`), written to HRMS (`leave_request`, days, approval, encumbered balance, notification) and mirrored to Intrasite `leave_applications`. Goes to the reporting manager / HOD for approval. |
+| Leave handover | HOD of the applicant | After a leave is applied, the HOD gets a WhatsApp listing the applicant's open checklist items in the leave window, open delegations due before the leave ends and open tickets they solve. The HOD replies with who takes over (or "skip"); after their yes the items move and both people are told. FMS steps are not moved. |
+
+Writes need the deployed bot (MySQL reachable with `MYSQL_*`); on a laptop the
+bot says creating records is not available. `WRITES_ENABLED=0` turns all
+writes off. The FMS Engine and HRMS policy run in-process from `vendor/`;
+refresh them with `tools/sync_vendor.sh` after those portals change
+(`vendor/SOURCE_COMMIT` records the source commit).
+
 ## Setup
 
 1. **WhatsApp API key.** In the gateway portal
@@ -175,6 +200,9 @@ The app now handles all of this itself (`config.BASE_PATH`,
 | `assistant.py` | Claude tool loop, language and silence rules |
 | `tasks.py` | Identity, scope, task / FMS / EM queries |
 | `access.py` | Access tiers: full-access list, directors and EAs |
+| `actions.py` | Directory, delegation, ticket, FMS raise/submit, leave, handover: prepare → confirm → execute |
+| `writes.py` | The only writable MySQL connection; loads the vendored FMS Engine and HRMS policy |
+| `vendor/`, `tools/sync_vendor.sh` | Copies of the portals' FMS Engine and HRMS leave rules |
 | `attachments.py` | Portal files from S3, with the task-scope check |
 | `pdf_report.py` | Branded PDF reports (fonts in `fonts/`) |
 | `db_direct.py` | Read-only MySQL |
