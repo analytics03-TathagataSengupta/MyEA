@@ -345,10 +345,10 @@ def _run_tool(scope, name, args, state):
     raise ValueError(f"unknown tool {name}")
 
 
-INVOKED_NOTE = ("The asker addressed you directly with the #Alcove tag, so you must reply (never "
-                "stay_silent). If the message is not about their work tasks, say briefly and politely, "
+INVOKED_NOTE = ("The asker addressed you directly with the {tag} tag, so you must reply (never "
+                "stay_silent). If the message is not about their work, say briefly and politely, "
                 "in their language, that you answer questions about their tasks, with one example that "
-                "starts with #Alcove (e.g. \"#Alcove aaj ka pending kya hai?\").")
+                "starts with {tag} (e.g. \"{tag} aaj ka pending kya hai?\").")
 
 
 def answer(scope, message_text, history, was_voice=False, invoked=False):
@@ -361,7 +361,7 @@ def answer(scope, message_text, history, was_voice=False, invoked=False):
         f"{'anyone' if scope.all_access else len(scope.codes)}. "
         f"Now: {t_now:%A %d %b %Y, %H:%M} (Kolkata). "
         f"The question arrived as a {'voice note (transcript below)' if was_voice else 'text message'}."
-        + (f" {INVOKED_NOTE}" if invoked else "")
+        + (" " + INVOKED_NOTE.format(tag=config.TRIGGER_TAG) if invoked else "")
     )
     messages = list(history) + [{"role": "user", "content": f"[{context}]\n\n{message_text}"}]
     tools = tools_for(scope)
@@ -388,7 +388,7 @@ def answer(scope, message_text, history, was_voice=False, invoked=False):
         if resp.stop_reason == "refusal":
             if invoked:
                 return done(Answer(text="Sorry, I can't help with that. Ask me about your tasks, "
-                                        "e.g. \"#Alcove what is pending today?\""))
+                                        "e.g. \"what is pending today?\""))
             return Answer(silent=True, reason="model declined")
         if resp.stop_reason == "pause_turn":
             messages.append({"role": "assistant", "content": resp.content})
@@ -404,7 +404,7 @@ def answer(scope, message_text, history, was_voice=False, invoked=False):
                 messages.append({"role": "assistant", "content": resp.content})
                 messages.append({"role": "user", "content": [{
                     "type": "tool_result", "tool_use_id": final.id, "is_error": True,
-                    "content": "Not allowed: the asker used #Alcove, so call reply with a short, "
+                    "content": "Not allowed: the asker used the trigger tag, so call reply with a short, "
                                "polite answer in their language."}]})
                 continue
             inp = final.input or {}

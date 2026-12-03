@@ -38,7 +38,7 @@ MAX_AGE_S = 15 * 60          # never answer a message older than this
 _TAG_RE = (re.compile(r"(?<![\w#])" + re.escape(config.TRIGGER_TAG) + r"\b", re.IGNORECASE)
            if config.TRIGGER_TAG else None)
 NO_VOICE_MSG = ("Voice notes need a working speech service, which isn't set up yet. "
-                "Please type your question with #Alcove.")
+                "Please type your question instead.")
 
 
 def tag_present(text):

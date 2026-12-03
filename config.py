@@ -95,7 +95,7 @@ ADMIN_PHONES = {p.strip().lstrip("+") for p in _env("ADMIN_PHONES").split(",") i
 # Only messages carrying this tag reach the bot (case-insensitive). Anything
 # else on the number is the owner's own chat: not answered, not logged, never
 # sent to an AI model. Empty = every message is considered (not recommended).
-TRIGGER_TAG = _env("TRIGGER_TAG", "#Alcove")
+TRIGGER_TAG = _env("TRIGGER_TAG", "")   # owner, 03-Dec-2026: no tag; every message considered
 # A voice note cannot carry a tag, so one is accepted only within this many
 # minutes after the same person sent a tagged text. 0 = no voice notes.
 VOICE_AFTER_TAG_MIN = int(_env("VOICE_AFTER_TAG_MIN", "5") or 0)

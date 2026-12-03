@@ -14,24 +14,23 @@ Example questions:
 * "আমার টিমের overdue কাজ"
 * "Sourav ka kal ka checklist"
 
-## The trigger: `#Alcove`
+## Which messages it answers
 
-The bot only looks at text messages containing **`#Alcove`** (any case,
-anywhere in the message), for example `#Alcove aaj mera kya pending hai?`.
-Every other message on the number is your own chat. The bot doesn't answer
-it, doesn't log it, and never sends it to an AI model. A voice note can't
-carry a tag, so one is accepted only within `VOICE_AFTER_TAG_MIN` minutes
-(default 5) after the same person sent a tagged text; set it to `0` to turn
-voice notes off.
+There's no trigger tag (owner's decision, 03-Dec-2026). Every private text
+or voice message from an **active employee's** number reaches the bot, and
+Claude decides:
 
-The asker addressed the bot directly, so a tagged message always gets a
-reply:
+* **About their work** (tasks, FMS, EM score, attachments, reports): it
+  answers.
+* **Anything else** (personal chat, greetings, forwards, requests meant for
+  you): it stays silent, so you reply yourself.
 
-* **Not about tasks:** a short note on what the bot can do.
-* **Unknown number:** "not linked to an employee".
-* **Data not connected:** "try later".
+Numbers not in Employee_Master, inactive employees and groups are ignored
+before anything reaches a model.
 
-Change the tag with `TRIGGER_TAG`.
+To bring a tag back, set `TRIGGER_TAG` (e.g. `#Alcove`). Then only tagged
+texts are considered, voice notes only for `VOICE_AFTER_TAG_MIN` minutes
+after a tagged text, and every tagged message gets a reply.
 
 ## Who sees what
 
