@@ -12,6 +12,7 @@ Executive Assistant: Flask front end for the WhatsApp task bot.
   /healthz          200 when the app is up
 
 Run locally:  python app.py         Production:  gunicorn -w 1 --threads 8 app:app
+Under a path prefix (Employee Deploy Platform /p/<slug>): see PrefixMiddleware.
 """
 
 import hmac
@@ -25,6 +26,7 @@ from functools import wraps
 
 from flask import (Flask, abort, flash, jsonify, redirect, render_template, request, session,
                    url_for)
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 import bot
 import config
@@ -41,6 +43,51 @@ app = Flask(__name__)
 app.secret_key = config.SECRET_KEY or "dev-only-not-secret"
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
                   SESSION_COOKIE_SECURE=config.COOKIE_SECURE)
+
+_PREFIX_RE = re.compile(r"^(/[A-Za-z0-9._~-]+)+$")
+
+
+class PrefixMiddleware:
+    """Serves the app under a path prefix such as /p/systemsea, whether or not
+    the proxy strips it.
+
+    Employee Deploy Platform: Caddy `handle_path /p/<slug>/*` strips the
+    prefix, sends `X-Forwarded-Prefix: /p/<slug>`, and rewrites every
+    redirect `Location: /x` to `/p/<slug>/x`. So:
+      * links (url_for) must carry the prefix: SCRIPT_NAME = prefix;
+      * redirects must NOT, or the proxy adds it a second time. That is
+        undone in _unprefix_redirects below for requests marked ea.stripped.
+    If a proxy forwards the path with the prefix still on, it is moved from
+    PATH_INFO to SCRIPT_NAME and redirects keep it. Run locally with no
+    prefix at all, nothing changes."""
+
+    def __init__(self, wsgi_app):
+        self.wsgi_app = wsgi_app
+
+    def __call__(self, environ, start_response):
+        header = environ.get("HTTP_X_FORWARDED_PREFIX", "").rstrip("/")
+        prefix = header if _PREFIX_RE.match(header or "") else config.BASE_PATH
+        path = environ.get("PATH_INFO", "") or "/"
+        if prefix:
+            if path == prefix or path.startswith(prefix + "/"):
+                environ["PATH_INFO"] = path[len(prefix):] or "/"
+                environ["SCRIPT_NAME"] = prefix
+            else:
+                environ["SCRIPT_NAME"] = prefix
+                environ["ea.stripped"] = bool(header)
+        return self.wsgi_app(environ, start_response)
+
+
+app.wsgi_app = PrefixMiddleware(ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1))
+
+
+@app.after_request
+def _unprefix_redirects(resp):
+    loc = resp.headers.get("Location", "")
+    root = request.script_root
+    if request.environ.get("ea.stripped") and root and loc.startswith(root + "/"):
+        resp.headers["Location"] = loc[len(root):]
+    return resp
 
 
 @app.template_filter("ts")
@@ -88,7 +135,9 @@ def login():
             session.clear()
             session["admin"] = True
             nxt = request.args.get("next") or "/"
-            return redirect(nxt if nxt.startswith("/") and not nxt.startswith("//") else "/")
+            if not nxt.startswith("/") or nxt.startswith("//"):
+                nxt = "/"
+            return redirect(request.script_root + nxt)
         _fails[ip] = recent + [time.time()]
         flash("Wrong password.", "error")
     return render_template("login.html")
@@ -140,7 +189,7 @@ def mcp_connect():
     if not _csrf_ok():
         abort(400)
     try:
-        url, flow = mcp_client.begin_connect()
+        url, flow = mcp_client.begin_connect(url_for("mcp_callback", _external=True))
     except Exception as exc:  # noqa: BLE001
         flash(f"Could not reach the Alcove data server: {exc}", "error")
         return redirect(url_for("dashboard"))

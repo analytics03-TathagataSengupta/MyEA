@@ -106,6 +106,33 @@ public URL is needed. For webhooks:
 Production: `gunicorn -w 1 --threads 8 -b 127.0.0.1:8095 app:app` behind
 Caddy with `COOKIE_SECURE=1`.
 
+### On the Employee Deploy Platform (`/p/systemsea`)
+
+The app is served at `https://employees.alcoverealty.in/p/systemsea/`.
+
+**How the app handles the prefix.** Caddy strips `/p/systemsea` before the
+request reaches the app. It sends `X-Forwarded-Prefix` and adds the prefix
+back onto every redirect. The platform also sets `SCRIPT_NAME`, which made
+gunicorn reject requests ("Request path '/' does not start with SCRIPT_NAME").
+The app now handles all of this itself (`config.BASE_PATH`,
+`app.PrefixMiddleware`):
+
+* it removes `SCRIPT_NAME` from the environment
+* page links carry the prefix
+* redirects leave the app without it, so Caddy adds it once
+
+**Platform project settings:**
+
+* **Environment variables.** `.env` is not in git, so add every key from
+  `.env` to the project's settings, with `COOKIE_SECURE=1`. The MCP sign-in
+  returns to `https://employees.alcoverealty.in/p/systemsea/mcp/callback`,
+  built from the request, so `PUBLIC_BASE_URL` isn't needed.
+* **Persistent storage.** Turn it on, so `DATA_DIR` keeps the MCP sign-in,
+  the WhatsApp cursor and the message log across redeploys. Without it, every
+  deploy needs **Connect** again.
+* **Single poller.** The platform starts gunicorn with 2 workers; a file lock
+  makes sure only one of them polls WhatsApp.
+
 ## Files
 
 | File | Job |

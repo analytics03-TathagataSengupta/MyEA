@@ -78,16 +78,12 @@ def server_metadata():
     return _meta["meta"]
 
 
-def redirect_uri():
-    return config.PUBLIC_BASE_URL + "/mcp/callback"
-
-
-def _register():
+def _register(redirect_uri):
     """A client_id/secret for this app. The MCP server keeps registrations in
     memory, so every Connect registers afresh (cheap, survives restarts)."""
     r = requests.post(server_metadata()["registration_endpoint"], json={
         "client_name": "Executive Assistant (WhatsApp bot)",
-        "redirect_uris": [redirect_uri()],
+        "redirect_uris": [redirect_uri],
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
         "token_endpoint_auth_method": "client_secret_post",
@@ -96,29 +92,32 @@ def _register():
     r.raise_for_status()
     reg = r.json()
     client = {"client_id": reg["client_id"], "client_secret": reg.get("client_secret") or "",
-              "redirect_uri": redirect_uri()}
+              "redirect_uri": redirect_uri}
     store.put(_K_CLIENT, client)
     return client
 
 
 # ── OAuth flow ──────────────────────────────────────────────────────────────
-def begin_connect():
-    """Returns (authorize_url, flow); the caller keeps `flow` in the session."""
-    reg = _register()
+def begin_connect(redirect_uri):
+    """Returns (authorize_url, flow); the caller keeps `flow` in the session.
+    redirect_uri is this app's /mcp/callback as the browser reaches it
+    (including any /p/<slug> prefix), built from the request in app.py."""
+    reg = _register(redirect_uri)
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
     state = secrets.token_urlsafe(24)
     url = server_metadata()["authorization_endpoint"] + "?" + urlencode({
         "response_type": "code",
         "client_id": reg["client_id"],
-        "redirect_uri": redirect_uri(),
+        "redirect_uri": redirect_uri,
         "code_challenge": challenge,
         "code_challenge_method": "S256",
         "state": state,
         "scope": "alcove:read",
         "resource": config.MCP_BASE_URL + config.MCP_PATH,
     })
-    return url, {"state": state, "verifier": verifier, "client_id": reg["client_id"]}
+    return url, {"state": state, "verifier": verifier, "client_id": reg["client_id"],
+                 "redirect_uri": redirect_uri}
 
 
 def finish_connect(flow, code):
@@ -130,7 +129,7 @@ def finish_connect(flow, code):
     r = requests.post(server_metadata()["token_endpoint"], data={
         "grant_type": "authorization_code",
         "code": code,
-        "redirect_uri": redirect_uri(),
+        "redirect_uri": flow["redirect_uri"],
         "client_id": reg["client_id"],
         "client_secret": reg["client_secret"],
         "code_verifier": flow["verifier"],

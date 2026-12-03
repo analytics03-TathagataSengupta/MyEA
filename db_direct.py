@@ -16,6 +16,7 @@ optional MYSQL_SSL_CA / MYSQL_SSL_CERT / MYSQL_SSL_KEY for the client
 certificate the database server requires off-LAN.
 """
 
+import os
 import re
 import ssl
 import threading
@@ -41,12 +42,14 @@ def _connect():
                   connect_timeout=10, read_timeout=60, write_timeout=30,
                   cursorclass=pymysql.cursors.DictCursor,
                   init_command="SET SESSION TRANSACTION READ ONLY")
-    if config.MYSQL_SSL_CERT and config.MYSQL_SSL_KEY:
-        ctx = ssl.create_default_context(cafile=config.MYSQL_SSL_CA or None)
+    if config.MYSQL_SSL_CERT and config.MYSQL_SSL_KEY and \
+            os.path.exists(config.MYSQL_SSL_CERT) and os.path.exists(config.MYSQL_SSL_KEY):
+        ca = config.MYSQL_SSL_CA if config.MYSQL_SSL_CA and os.path.exists(config.MYSQL_SSL_CA) else None
+        ctx = ssl.create_default_context(cafile=ca)
         # The server certificate is self-issued on an IP address, so it is
         # pinned by the CA file rather than by hostname.
         ctx.check_hostname = False
-        if not config.MYSQL_SSL_CA:
+        if not ca:
             ctx.verify_mode = ssl.CERT_NONE
         ctx.load_cert_chain(config.MYSQL_SSL_CERT, config.MYSQL_SSL_KEY)
         kwargs["ssl"] = ctx
@@ -78,7 +81,7 @@ def query(sql, limit=500, timeout_ms=20000):
         with conn.cursor() as cur:
             cur.execute(sql)
             rows = cur.fetchmany(limit)
-    except pymysql.MySQLError as exc:
+    except (pymysql.MySQLError, OSError, ssl.SSLError) as exc:
         _local.conn = None
         raise DirectDBError(str(exc)) from exc
     return [{k: (v.isoformat(sep=" ") if hasattr(v, "isoformat") else v) for k, v in r.items()}

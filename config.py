@@ -89,12 +89,27 @@ HISTORY_TURNS = int(_env("HISTORY_TURNS", "6"))   # prior exchanges kept per cha
 HISTORY_MAX_AGE_MIN = int(_env("HISTORY_MAX_AGE_MIN", "120"))
 
 # ── Web app ───────────────────────────────────────────────────────────────
+# Path prefix when served under the Employee Deploy Platform
+# (https://employees.alcoverealty.in/p/<slug>/). The platform passes it as
+# BASE_PATH and SCRIPT_NAME, while Caddy (handle_path) STRIPS it before the
+# request reaches us. gunicorn reads SCRIPT_NAME from the environment on every
+# request and refuses a path that doesn't start with it ("Request path '/'
+# does not start with SCRIPT_NAME"), so it is taken out of the environment
+# here and handled by the app itself (app.PrefixMiddleware).
+BASE_PATH = (_env("BASE_PATH") or _env("SCRIPT_NAME")).rstrip("/")
+if BASE_PATH and not BASE_PATH.startswith("/"):
+    BASE_PATH = "/" + BASE_PATH
+os.environ.pop("SCRIPT_NAME", None)
+
 SECRET_KEY = _env("SECRET_KEY")
 ADMIN_PASSWORD = _env("ADMIN_PASSWORD")
 PUBLIC_BASE_URL = _env("PUBLIC_BASE_URL", "http://localhost:8095").rstrip("/")
 PORT = int(_env("PORT", "8095"))
 COOKIE_SECURE = _flag("COOKIE_SECURE", "0")
-DB_PATH = Path(_env("DB_PATH") or (BASE_DIR / "state" / "assistant.db"))
+# DATA_DIR is the platform's persistent folder (when persistent storage is on):
+# the MCP token, the event cursor and the message log must survive redeploys.
+DB_PATH = Path(_env("DB_PATH") or (Path(_env("DATA_DIR")) / "assistant.db" if _env("DATA_DIR")
+                                    else BASE_DIR / "state" / "assistant.db"))
 TIMEZONE = _env("TIMEZONE", "Asia/Kolkata")
 
 
