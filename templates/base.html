@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Executive Assistant{% endblock %} · Alcove</title>
+<style>
+  :root { --navy:#13294b; --gold:#c9a227; --teal:#1f8a8a; --bg:#f5f6f8; --ink:#1d2433; --muted:#667085;
+          --ok:#15803d; --bad:#b42318; --line:#e3e6ec; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+  header { background:var(--navy); color:#fff; padding:14px 28px; display:flex; align-items:center; gap:24px; }
+  header .brand { font-weight:700; letter-spacing:.3px; }
+  header .brand span { color:var(--gold); }
+  header nav a { color:#d8deea; text-decoration:none; margin-right:18px; }
+  header nav a:hover { color:#fff; }
+  header .right { margin-left:auto; }
+  main { max-width:1180px; margin:24px auto; padding:0 20px; }
+  h1 { font-size:22px; margin:0 0 16px; color:var(--navy); }
+  h2 { font-size:16px; margin:0 0 10px; color:var(--navy); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:16px; margin-bottom:20px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:10px; padding:16px 18px; }
+  .card.accent { border-top:3px solid var(--teal); }
+  .pill { display:inline-block; padding:2px 10px; border-radius:999px; font-size:12px; font-weight:600; }
+  .pill.ok { background:#dcfce7; color:var(--ok); } .pill.bad { background:#fee4e2; color:var(--bad); }
+  .pill.mute { background:#eef0f4; color:var(--muted); }
+  .muted { color:var(--muted); font-size:13px; }
+  .flash { padding:10px 14px; border-radius:8px; margin-bottom:14px; }
+  .flash.ok { background:#dcfce7; } .flash.error { background:#fee4e2; }
+  .warn { background:#fff7e0; border:1px solid #f1d58a; border-radius:10px; padding:12px 16px; margin-bottom:18px; }
+  .warn li { margin:2px 0; }
+  table { width:100%; border-collapse:collapse; background:#fff; border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:top; font-size:13.5px; }
+  th { background:#f0f2f6; color:var(--navy); font-weight:600; }
+  td.msg { max-width:340px; white-space:pre-wrap; word-break:break-word; }
+  button, .btn { background:var(--teal); color:#fff; border:0; border-radius:8px; padding:8px 16px; font:inherit; cursor:pointer; text-decoration:none; display:inline-block; }
+  button.secondary { background:#fff; color:var(--navy); border:1px solid var(--line); }
+  input, textarea { font:inherit; padding:8px 10px; border:1px solid #cfd4dc; border-radius:8px; width:100%; }
+  textarea { min-height:90px; }
+  label { display:block; font-weight:600; margin:10px 0 4px; color:var(--navy); }
+  .answer { white-space:pre-wrap; background:#e7f6ef; border-radius:10px; padding:14px 16px; font-size:15px; }
+  form.inline { display:inline; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">Alcove <span>Executive Assistant</span></div>
+  {% if session.admin %}
+  <nav><a href="{{ url_for('dashboard') }}">Dashboard</a><a href="{{ url_for('test') }}">Test</a><a href="{{ url_for('overrides') }}">Phone overrides</a></nav>
+  <div class="right"><a href="{{ url_for('logout') }}" style="color:#d8deea">Sign out</a></div>
+  {% endif %}
+</header>
+<main>
+  {% with msgs = get_flashed_messages(with_categories=true) %}
+    {% for cat, m in msgs %}<div class="flash {{ cat }}">{{ m }}</div>{% endfor %}
+  {% endwith %}
+  {% block body %}{% endblock %}
+</main>
+</body>
+</html>

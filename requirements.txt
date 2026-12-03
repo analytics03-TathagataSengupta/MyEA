@@ -1,0 +1,6 @@
+Flask>=3.0
+gunicorn>=22
+requests>=2.31
+cryptography>=42
+anthropic>=2.4
+openai>=1.60

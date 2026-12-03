@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Phone overrides{% endblock %}
+{% block body %}
+<h1>Phone overrides</h1>
+<p class="muted">The bot finds the asker by the number in Employee_Master (Whatsapp, else Contact_number). Add a line
+here when someone's number is missing there, wrong, or shared with another employee.</p>
+<form method="post" class="card" style="max-width:720px">
+  <input type="hidden" name="csrf" value="{{ session.csrf }}">
+  <label>WhatsApp number</label><input name="phone" placeholder="9198xxxxxxxx" required>
+  <label>Employee code</label><input name="emp_code" placeholder="AR000153" required>
+  <label>Note</label><input name="note">
+  <p><button type="submit">Save</button></p>
+</form>
+<table style="margin-top:16px">
+  <tr><th>Number</th><th>Employee</th><th>Note</th><th></th></tr>
+  {% for r in rows %}
+  <tr><td>+{{ r.phone }}</td><td>{{ r.emp_code }}</td><td>{{ r.note or '' }}</td>
+    <td><form method="post" class="inline"><input type="hidden" name="csrf" value="{{ session.csrf }}">
+      <input type="hidden" name="phone" value="{{ r.phone }}"><input type="hidden" name="action" value="remove">
+      <button class="secondary" type="submit">Remove</button></form></td></tr>
+  {% else %}<tr><td colspan="4" class="muted">None.</td></tr>{% endfor %}
+</table>
+{% endblock %}

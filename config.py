@@ -1,0 +1,119 @@
+"""
+Settings for the Executive Assistant WhatsApp bot. Everything comes from the
+environment; a local `.env` file next to this one is read first (it is
+gitignored). See `.env.example` for every key.
+"""
+
+import os
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent
+
+
+def _load_dotenv(path: Path) -> None:
+    """Minimal .env reader: KEY=VALUE lines, # comments, optional quotes.
+    Values already in the real environment win, so a service definition can
+    override the file."""
+    if not path.exists():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key, val = key.strip(), val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in "'\"":
+            val = val[1:-1]
+        os.environ.setdefault(key, val)
+
+
+_load_dotenv(BASE_DIR / ".env")
+
+
+def _env(key: str, default: str = "") -> str:
+    return os.environ.get(key, default).strip()
+
+
+def _flag(key: str, default: str = "0") -> bool:
+    return _env(key, default).lower() in ("1", "true", "yes", "on")
+
+
+# ── WhatsApp gateway (togetherwecan.alcoverealty.in/whatsapp) ──────────────
+WA_API_BASE = _env("WA_API_BASE", "https://togetherwecan.alcoverealty.in/whatsapp").rstrip("/")
+WA_PHONE_ID = _env("WA_PHONE_ID")
+WA_PRODUCT_ID = _env("WA_PRODUCT_ID")
+WA_TOKEN = _env("WA_TOKEN")                      # portal → API keys (wag_…)
+WA_WEBHOOK_SECRET = _env("WA_WEBHOOK_SECRET")    # only if you register a webhook
+# "poll" needs no public URL; "webhook" needs this app reachable from the gateway.
+WA_INBOUND_MODE = _env("WA_INBOUND_MODE", "poll").lower()
+WA_POLL_SECONDS = float(_env("WA_POLL_SECONDS", "3"))
+
+# ── alcove_mcp_server (read-only intrasite data) ──────────────────────────
+MCP_BASE_URL = _env("MCP_BASE_URL", "https://togetherwecan.alcoverealty.in").rstrip("/")
+MCP_PATH = _env("MCP_PATH", "/mcp")
+# The mailbox the bot signs in to the MCP server as. It must be a principal in
+# alcove_mcp_server/policy.yaml with the `executive` role (run_query).
+MCP_EXPECTED_EMAIL = _env("MCP_EXPECTED_EMAIL", "analytics3@alcoverealty.in").lower()
+
+# ── Direct MySQL (read-only) ──────────────────────────────────────────────
+# auto: MySQL when configured and reachable, else the MCP server.
+DATA_SOURCE = _env("DATA_SOURCE", "auto").lower()
+MYSQL_HOST = _env("MYSQL_HOST")
+MYSQL_PORT = int(_env("MYSQL_PORT", "3306") or 3306)
+MYSQL_USER = _env("MYSQL_USER")
+MYSQL_PASSWORD = _env("MYSQL_PASSWORD")
+MYSQL_SSL_CA = _env("MYSQL_SSL_CA")
+MYSQL_SSL_CERT = _env("MYSQL_SSL_CERT")
+MYSQL_SSL_KEY = _env("MYSQL_SSL_KEY")
+
+# ── Claude (conversation) ─────────────────────────────────────────────────
+ANTHROPIC_API_KEY = _env("ANTHROPIC_API_KEY")
+CLAUDE_MODEL = _env("CLAUDE_MODEL", "claude-opus-5-5")
+CLAUDE_EFFORT = _env("CLAUDE_EFFORT", "low")     # chat: fast replies
+
+# ── OpenAI (voice notes only: speech-to-text and the spoken reply) ────────
+OPENAI_API_KEY = _env("OPENAI_API_KEY")
+OPENAI_TRANSCRIBE_MODEL = _env("OPENAI_TRANSCRIBE_MODEL", "gpt-4o-transcribe")
+OPENAI_TTS_MODEL = _env("OPENAI_TTS_MODEL", "gpt-4o-mini-tts")
+OPENAI_TTS_VOICE = _env("OPENAI_TTS_VOICE", "alloy")
+VOICE_REPLY = _flag("VOICE_REPLY", "1")          # answer a voice note with a voice note too
+
+# ── Who the bot answers ───────────────────────────────────────────────────
+# Phones (country code, digits only, comma-separated) that may ask about ANY
+# employee. Everyone else sees only themselves and the people reporting to them.
+ADMIN_PHONES = {p.strip().lstrip("+") for p in _env("ADMIN_PHONES").split(",") if p.strip()}
+# The linked number is a real person's WhatsApp, so the bot stays silent for
+# unknown numbers and for chat that isn't about work tasks.
+REPLY_TO_UNKNOWN = _flag("REPLY_TO_UNKNOWN", "0")
+HISTORY_TURNS = int(_env("HISTORY_TURNS", "6"))   # prior exchanges kept per chat
+HISTORY_MAX_AGE_MIN = int(_env("HISTORY_MAX_AGE_MIN", "120"))
+
+# ── Web app ───────────────────────────────────────────────────────────────
+SECRET_KEY = _env("SECRET_KEY")
+ADMIN_PASSWORD = _env("ADMIN_PASSWORD")
+PUBLIC_BASE_URL = _env("PUBLIC_BASE_URL", "http://localhost:8095").rstrip("/")
+PORT = int(_env("PORT", "8095"))
+COOKIE_SECURE = _flag("COOKIE_SECURE", "0")
+DB_PATH = Path(_env("DB_PATH") or (BASE_DIR / "state" / "assistant.db"))
+TIMEZONE = _env("TIMEZONE", "Asia/Kolkata")
+
+
+def problems() -> list:
+    """Missing settings, for the dashboard and `python cli.py check`."""
+    out = []
+    if not WA_PHONE_ID:
+        out.append("WA_PHONE_ID is not set.")
+    if not WA_TOKEN:
+        out.append("WA_TOKEN is empty: create an API key for this phone in the gateway portal "
+                   "(permissions messages:read, messages:send, media:read).")
+    if not ANTHROPIC_API_KEY:
+        out.append("ANTHROPIC_API_KEY is not set: the bot cannot understand questions.")
+    if not OPENAI_API_KEY:
+        out.append("OPENAI_API_KEY is not set: voice notes cannot be transcribed (text still works).")
+    if not SECRET_KEY:
+        out.append("SECRET_KEY is not set: MCP tokens cannot be encrypted at rest.")
+    if not ADMIN_PASSWORD:
+        out.append("ADMIN_PASSWORD is not set: the dashboard is locked.")
+    if WA_INBOUND_MODE == "webhook" and not WA_WEBHOOK_SECRET:
+        out.append("WA_INBOUND_MODE=webhook but WA_WEBHOOK_SECRET is empty.")
+    return out

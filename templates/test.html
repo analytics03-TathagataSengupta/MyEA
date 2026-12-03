@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Test{% endblock %}
+{% block body %}
+<h1>Test a question</h1>
+<p class="muted">Runs exactly what a WhatsApp message would (who the number belongs to, their scope, the answer in their
+language) but sends nothing. Try “aaj mera kya pending hai”, “amar ei soptaher baki kaj”, “আমার আজকের কাজ”, “मेरी टीम के delayed tasks”.</p>
+<form method="post" class="card" style="max-width:720px">
+  <input type="hidden" name="csrf" value="{{ session.csrf }}">
+  <label for="phone">Asker's WhatsApp number</label>
+  <input id="phone" name="phone" value="{{ phone }}" placeholder="98xxxxxxxx or 9198xxxxxxxx" required>
+  <label for="q">Question</label>
+  <textarea id="q" name="question" required>{{ question }}</textarea>
+  <p><button type="submit">Ask</button></p>
+</form>
+{% if result %}
+<div class="card" style="max-width:720px;margin-top:16px">
+  {% if result.error %}
+    <span class="pill bad">Error</span><p>{{ result.error }}</p>
+  {% else %}
+    <p class="muted">Asker: {{ result.person.name }} ({{ result.person.emp_code }}) · {{ result.person.designation }}</p>
+    {% if result.silent %}
+      <span class="pill mute">Silent</span><p class="muted">The bot would not answer: {{ result.reason }}</p>
+    {% else %}
+      <span class="pill ok">{{ result.language }}</span>
+      <div class="answer" style="margin-top:8px">{{ result.text }}</div>
+    {% endif %}
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}
