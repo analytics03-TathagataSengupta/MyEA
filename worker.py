@@ -21,12 +21,38 @@ import whatsapp
 
 log = logging.getLogger("worker")
 _K_CURSOR = "wa.cursor"
+_K_STATE = "wa.poller"      # shared, so every gunicorn worker's dashboard sees it
 _state = {"running": False, "last_ok": None, "last_error": None}
 _lock_file = None
 
 
+def _publish():
+    store.put(_K_STATE, dict(_state, heartbeat=time.time()))
+
+
 def status():
-    return dict(_state, cursor=store.get(_K_CURSOR))
+    """The poller's state as the polling process last wrote it. A heartbeat
+    older than a minute means no process is polling."""
+    st = store.get(_K_STATE) or {}
+    alive = bool(st.get("running")) and time.time() - (st.get("heartbeat") or 0) < 60
+    return {"running": alive, "last_ok": st.get("last_ok"), "last_error": st.get("last_error"),
+            "cursor": store.get(_K_CURSOR)}
+
+
+def _skip_backlog():
+    """First start (no cursor yet): move the cursor to the end of the feed
+    without answering anything, so the bot never replies to messages that
+    arrived before it was switched on."""
+    after, skipped = 0, 0
+    while True:
+        page = whatsapp.fetch_events(after, limit=500)
+        skipped += len(page.get("events", []))
+        if page.get("nextAfter") is not None:
+            after = page["nextAfter"]
+        if not page.get("hasMore"):
+            break
+    store.put(_K_CURSOR, after)
+    log.info("first start: skipped %d earlier events, cursor %s", skipped, after)
 
 
 def _loop():
@@ -36,14 +62,18 @@ def _loop():
         try:
             if not config.WA_TOKEN:
                 _state["last_error"] = "WA_TOKEN is empty"
+                _publish()
                 time.sleep(30)
                 continue
+            if store.get(_K_CURSOR) is None:
+                _skip_backlog()
             page = whatsapp.fetch_events(store.get(_K_CURSOR))
             for ev in page.get("events", []):
                 pool.submit(bot.handle_event, ev)
             if page.get("nextAfter") is not None:
                 store.put(_K_CURSOR, page["nextAfter"])
             _state["last_ok"], _state["last_error"] = time.time(), None
+            _publish()
             if time.time() - last_prune > 86400:
                 store.prune_history()
                 last_prune = time.time()
@@ -51,6 +81,7 @@ def _loop():
                 continue
         except Exception as exc:  # noqa: BLE001 - keep polling
             _state["last_error"] = str(exc)[:300]
+            _publish()
             log.warning("poll failed: %s", exc)
             time.sleep(10)
         time.sleep(config.WA_POLL_SECONDS)
@@ -68,6 +99,7 @@ def start():
     except OSError:
         return False            # another process polls
     _state["running"] = True
+    _publish()
     threading.Thread(target=_loop, name="ea-poller", daemon=True).start()
     log.info("poller started")
     return True

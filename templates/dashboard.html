@@ -13,7 +13,7 @@
     <span class="pill {{ 'ok' if wa.ok else 'bad' }}">{{ 'Ready' if wa.ok else 'Not ready' }}</span>
     <p class="muted">{{ wa.detail }}<br>Phone ID {{ cfg.WA_PHONE_ID }} · Product {{ cfg.WA_PRODUCT_ID }}</p>
     <p class="muted">Inbound: <strong>{{ mode }}</strong>
-      {% if mode == 'poll' %} · poller {{ 'running' if poller.running else 'stopped' }}
+      {% if mode == 'poll' %} · poller {{ "running" if poller.running else "not running" }}
         {% if poller.last_ok %} · last poll {{ poller.last_ok|ts }}{% endif %}
         {% if poller.last_error %}<br><span style="color:var(--bad)">{{ poller.last_error }}</span>{% endif %}
       {% else %} · webhook URL {{ url_for("wa_webhook", _external=True) }}{% endif %}</p>

@@ -61,12 +61,9 @@ def number_health():
 
 # ── inbound ─────────────────────────────────────────────────────────────────
 def fetch_events(after, limit=100):
-    params = {"limit": limit, "types": "message.received"}
-    if after is None:
-        # First start: begin now rather than replaying the number's whole feed.
-        params["since"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    else:
-        params["after"] = after
+    # The gateway does not honour `since` (checked 03-Dec-2026: it returned
+    # the whole day), so a first start skips the backlog in worker.py instead.
+    params = {"limit": limit, "types": "message.received", "after": after or 0}
     return _check(requests.get(_url(f"/v1/numbers/{config.WA_PHONE_ID}/events"), params=params,
                                headers=_headers(), timeout=TIMEOUT))
 

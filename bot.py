@@ -13,6 +13,7 @@ One inbound WhatsApp message → (maybe) one answer.
 
 import logging
 import threading
+from datetime import datetime, timezone
 
 import assistant
 import config
@@ -32,6 +33,8 @@ AMBIGUOUS_MSG = ("This number is registered to more than one employee, so I can'
                  "are. Please ask the Systems team to correct it.")
 
 # One answer at a time per chat keeps follow-ups in order.
+MAX_AGE_S = 15 * 60          # never answer a message older than this
+
 _chat_locks = {}
 _chat_locks_guard = threading.Lock()
 
@@ -60,6 +63,12 @@ def handle_message(msg):
     wa_key = msg.get("waKey")
     if not phone or not wa_key:
         return
+    try:
+        sent = datetime.fromisoformat((msg.get("waTimestamp") or "").replace("Z", "+00:00"))
+        if (datetime.now(timezone.utc) - sent).total_seconds() > MAX_AGE_S:
+            return                               # stale (replay or catch-up after downtime)
+    except ValueError:
+        pass
 
     mtype = msg.get("type")
     kind = "voice" if mtype in ("voice", "audio") else ("text" if mtype == "text" else "other")
