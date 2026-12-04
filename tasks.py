@@ -45,7 +45,7 @@ EM_START = date(2026, 4, 1)           # the EM Report never scans earlier
 _CODE_RE = re.compile(r"^[A-Z]{2}[0-9]{6}$")
 _COLL = "COLLATE utf8mb4_general_ci"
 MAX_TASK_ROWS = 400
-SOURCES = ("checklist", "delegation", "ticket")
+SOURCES = ("checklist", "delegation", "ticket", "bill")
 
 
 class ScopeError(Exception):
@@ -344,6 +344,60 @@ def _checklist(codes, a, b):
     return out
 
 
+# ── Bills (Master Pending & Complete dashboard sources "ERP Bill" and
+# "Billing Data", APP.py PC_ERP_BILL_PENDING / _mcd "ERP Bill" query) ──
+# bill_erp_data.task_updates holds one row per hand-off of an ERP token or a
+# BWMS bill (transaction_id >= 7e15 = BWMS; its bill number is in
+# token_description). The doer is actual_emp_code, the deadline planned_time,
+# the completion actual_time. Godown only files the paper bill, so it never
+# counts. A pending ERP row counts only while the latest ERP fetch still
+# returned it with Status 'Pending'; a BWMS row while fetched_at is set.
+BWMS_BASE = 7000000000000000
+BILL_FRESH = ("(t.fetched_at IS NOT NULL AND (t.transaction_id >= 7000000000000000 OR t.fetched_at >= "
+              "(SELECT MAX(x.fetched_at) FROM bill_erp_data.task_updates x "
+              "WHERE x.transaction_id < 7000000000000000) - INTERVAL 15 MINUTE))")
+BILL_NOT_GODOWN = "COALESCE(t.to_user_category, '') <> 'Godown'"
+BILL_PENDING = ("t.is_view = 1 AND t.actual_time IS NULL AND " + BILL_NOT_GODOWN + " AND " + BILL_FRESH +
+                " AND (t.transaction_id >= 7000000000000000 OR t.status_description = 'Pending')")
+BILL_NAME = "COALESCE(NULLIF(TRIM(t.token_name), ''), NULLIF(TRIM(t.token_type), ''))"
+BILL_NO = ("IF(t.transaction_id >= 7000000000000000, t.token_description, "
+           "CAST(t.token_id AS CHAR))")
+
+
+def bill_group(transaction_id):
+    try:
+        return "Billing Data" if int(str(transaction_id)) >= BWMS_BASE else "ERP Bill"
+    except ValueError:
+        return "ERP Bill"
+
+
+def _bills(codes, a, b, open_carry):
+    win = f"t.planned_time BETWEEN '{a:%Y-%m-%d} 00:00:00' AND '{b:%Y-%m-%d} 23:59:59'"
+    pend_win = (f"({win} OR t.planned_time < '{a:%Y-%m-%d} 00:00:00')" if open_carry else win)
+    rows = _q(f"""
+        SELECT t.transaction_id, UPPER(TRIM({_txt('t.actual_emp_code')})) AS emp,
+               {_txt(BILL_NAME)} AS task, {_txt(BILL_NO)} AS bill_no,
+               {_txt('t.to_user_category')} AS stage, {_txt('t.project')} AS project,
+               t.planned_time AS planned, t.actual_time AS actual
+          FROM bill_erp_data.task_updates t
+         WHERE {_txt('t.actual_emp_code')} IN ({_in_list(codes)})
+           AND ((t.actual_time IS NOT NULL AND t.is_view = 1 AND {BILL_NOT_GODOWN} AND {win})
+                OR ({BILL_PENDING} AND {pend_win}))
+         ORDER BY t.planned_time
+    """, database="bill_erp_data")
+    out = []
+    for r in rows:
+        planned, actual = _d(r.get("planned")), _d(r.get("actual"))
+        done = actual is not None
+        out.append({"source": bill_group(r.get("transaction_id")), "id": r.get("transaction_id"),
+                    "emp": r.get("emp"),
+                    "task": f"{r.get('task') or 'Bill'} (bill {r.get('bill_no') or '-'}, at "
+                            f"{r.get('stage') or '-'}{', ' + r['project'] if r.get('project') else ''})",
+                    "planned": planned, "actual": actual, "done": done,
+                    "late": bool(done and planned and actual > planned)})
+    return out
+
+
 _DELEG_PLAN = ("CAST(GREATEST(COALESCE(d.first_complete_date,'1000-01-01 00:00:00'),"
                "COALESCE(d.second_complete_date,'1000-01-01 00:00:00'),"
                "COALESCE(d.third_complete_date,'1000-01-01 00:00:00')) AS DATETIME)")
@@ -425,7 +479,8 @@ def get_tasks(scope, who="me", period="today", status="all", source="all",
     tasks, errors = [], []
     for s, fn in (("checklist", lambda: _checklist(codes, a, b)),
                   ("delegation", lambda: _delegation(codes, a, b, open_carry)),
-                  ("ticket", lambda: _tickets(codes, a, b, open_carry))):
+                  ("ticket", lambda: _tickets(codes, a, b, open_carry)),
+                  ("bill", lambda: _bills(codes, a, b, open_carry))):
         if s not in srcs:
             continue
         try:
@@ -478,6 +533,9 @@ def get_tasks(scope, who="me", period="today", status="all", source="all",
             "Checklist counts as the EM Report does (Action On Time/Delayed = done, empty = not done).",
             "Delegation: latest row per task, Cancel dropped; a revised task counts as delayed.",
             "Tickets are on the solver; late is measured against the current agreed date.",
+            "Bills (ERP Bill / Billing Data) are on the person the token is with; pending only "
+            "while the ERP still shows it pending, Godown excluded, as on the Master Pending & "
+            "Complete dashboard.",
             "This is a quick view of three sources. The official EM score is on the EM Report page.",
         ] + (["Pending also lists open delegations/tickets whose due date passed earlier."] if open_carry else []),
         **({"sources_failed": errors} if errors else {}),

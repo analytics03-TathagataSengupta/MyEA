@@ -2,7 +2,7 @@
 "Where is my task?" (owner, 04-Dec-2026): anyone may ask the status of ANY
 task by its id, in any FMS, or a delegation / support ticket / MOM item:
 the current step, who has it now, since when, its deadline, and what comes
-next. Read-only.
+next. Bills (ERP Bill tokens, BWMS Billing Data) too. Read-only.
 
 Changing a task stays as before: the step's doer (FMS Engine submitters) or
 the full-access list may submit / complete it; only the full-access list may
@@ -249,6 +249,64 @@ def _mom(num):
     return out, doer
 
 
+# ── Bills (ERP Bill tokens and BWMS "Billing Data" bills) ───────────────────
+def _bills(ref):
+    """Every bill whose ERP token number, BWMS bill number, transaction id or
+    name is `ref`: where it is now (the open hand-off the Master Pending
+    dashboard counts), and its trail. Bills move in the ERP / BWMS, not here."""
+    t = tasks
+    num = re.sub(r"\D", "", ref)
+    conds = [f"{t._txt('t.token_description')} = {_lit(ref)}", f"{t._txt('t.token_name')} = {_lit(ref)}"]
+    if num and len(num) <= 18 and num == re.sub(r"^(BILL|TOKEN|ERPB|ERP)[-\s#]*", "", ref.upper()):
+        conds += [f"t.token_id = {int(num)}", f"t.transaction_id = {int(num)}"]
+    key = t._txt(t.BILL_NO)
+    rows = t._q(f"""
+        SELECT t.transaction_id, {key} AS bill_no, {t._txt(t.BILL_NAME)} AS name,
+               {t._txt('t.token_type')} AS type, {t._txt('t.project')} AS project,
+               {t._txt('t.to_user_category')} AS stage, {t._txt('t.to_user')} AS to_user,
+               UPPER(TRIM({t._txt('t.actual_emp_code')})) AS emp, {t._txt('t.remark')} AS remark,
+               {t._txt('t.status_description')} AS erp_status, t.tdate, t.planned_time, t.actual_time,
+               t.is_view, ({t.BILL_PENDING}) AS pending
+          FROM bill_erp_data.task_updates t
+          JOIN (SELECT DISTINCT {key} AS k FROM bill_erp_data.task_updates t
+                 WHERE {' OR '.join(conds)}) m ON m.k = {key}
+         ORDER BY bill_no, t.tdate, t.transaction_id
+    """, database="bill_erp_data", limit=200)
+    if not rows:
+        return []
+    names = t.names_for(sorted({r["emp"] for r in rows if r.get("emp")}))
+    def who(r):  # shared audit logins are one desk, "Auditor", as on the dashboard
+        tu = (r.get("to_user") or "").strip()
+        return (names.get(r.get("emp")) or ("Auditor" if re.fullmatch(r"(external )?auditor\d*", tu.lower()) else tu)
+                or "-")
+    out = []
+    for bill_no in dict.fromkeys(r["bill_no"] for r in rows):
+        trail = [r for r in rows if r["bill_no"] == bill_no]
+        last = trail[-1]
+        open_ = [r for r in trail if str(r.get("pending")) in ("1", "True")]
+        x = {"kind": t.bill_group(last["transaction_id"]), "bill_no": bill_no, "task": last.get("name"),
+             "type": last.get("type"), "project": last.get("project"), "erp_status": last.get("erp_status"),
+             "trail": [f"{_fmt(_dt(r.get('tdate')))} → {r.get('stage') or '-'} ({who(r)})"
+                       + (f", done {_fmt(_dt(r['actual_time']))}" if r.get("actual_time") else "")
+                       for r in trail[-8:]]}
+        if open_:
+            c = open_[-1]
+            since, due = _dt(c.get("tdate")), _dt(c.get("planned_time"))
+            x.update({"status": "Pending", "current_step": c.get("stage"), "with": who(c),
+                      "at_this_step_since": _fmt(since), "waiting": _dur(since), "deadline": _fmt(due),
+                      **({"erp_remark": c["remark"]} if c.get("remark") else {})})
+            if due and due < t.now():
+                x["overdue_by"] = _dur(due)
+        elif (last.get("stage") or "") == "Godown":
+            x.update({"status": "At Godown (bill work finished; Godown files the paper bill)",
+                      "with": who(last)})
+        else:
+            x.update({"status": "Not pending with anyone on the dashboard",
+                      "last_step": last.get("stage"), "last_with": who(last)})
+        out.append(x)
+    return out[:8]
+
+
 # ── entry point ─────────────────────────────────────────────────────────────
 def task_status(scope, ref, kind="", fms_hint=""):
     ref = (ref or "").strip()
@@ -272,8 +330,20 @@ def task_status(scope, ref, kind="", fms_hint=""):
         return {"found": 1, "tasks": [out]}
     if kind in ("delegation", "ticket", "support_ticket", "mom"):
         return {"found": 0, "note": f"No {kind} {ref}."}
+    bill_note = {"note": "Bills move in the ERP / BWMS: the person it is with acts there. Anyone may see a "
+                         "bill's status here."}
+    if kind in ("bill", "erp_bill", "billing") or re.match(r"^(BILL|TOKEN|ERPB)", up):
+        bills = _bills(re.sub(r"^(BILL|TOKEN|ERPB)[-#:]*", "", up) if kind not in ("bill", "erp_bill", "billing") else ref)
+        if bills or kind:
+            return {"found": len(bills), "tasks": bills, **bill_note} if bills else {"found": 0, "note": f"No bill {ref}."}
     rows, errors = _find_fms(ref, fms_hint)
     if not rows:
+        try:
+            bills = _bills(ref)
+        except Exception:  # noqa: BLE001 - bills are a fallback here
+            bills = []
+        if bills:
+            return {"found": len(bills), "tasks": bills, **bill_note}
         return {"found": 0, "note": f"No task {ref} in any FMS." + (" Some FMS could not be searched." if errors else ""),
                 "hint": "Give the id as the dashboard shows it (e.g. ESTI-581), or add the FMS name."}
     if len(rows) > 8:

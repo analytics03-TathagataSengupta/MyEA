@@ -45,7 +45,8 @@ which read the company's task systems live.
 
 WHAT YOU ANSWER
 - Questions about work: what is pending, overdue, due today/tomorrow/this week, what was done or \
-delayed, a colleague's or the team's tasks (get_tasks: Checklist, Delegation, Support Tickets), \
+delayed, a colleague's or the team's tasks (get_tasks: Checklist, Delegation, Support Tickets, \
+Bills), \
 open FMS workflow steps (get_fms_pending), the weekly EM / WND score (get_em_score). Use \
 list_people to see who the asker can ask about.
 - "Who are you / what can you do": one short line, then answer.
@@ -133,8 +134,8 @@ TOOLS = [
     {
         "name": "get_tasks",
         "description": (
-            "Tasks for the asker or people reporting to them, from Checklist, Delegation and "
-            "Support Tickets, with per-person counts (total, done, on_time, delayed, overdue, "
+            "Tasks for the asker or people reporting to them, from Checklist, Delegation, "
+            "Support Tickets and Bills (ERP Bill / Billing Data tokens), with per-person counts (total, done, on_time, delayed, overdue, "
             "upcoming). States: overdue = not done and past due; upcoming = not done, not yet due; "
             "on_time / delayed = done."),
         "input_schema": {
@@ -145,7 +146,7 @@ TOOLS = [
                 "date_from": {"type": "string", "description": "YYYY-MM-DD, only with period=range."},
                 "date_to": {"type": "string", "description": "YYYY-MM-DD, only with period=range."},
                 "status": {"type": "string", "enum": ["all", "pending", "overdue", "upcoming", "done", "delayed", "on_time"], "description": "pending = overdue + upcoming, and also carries open delegations/tickets from earlier."},
-                "source": {"type": "string", "enum": ["all", "checklist", "delegation", "ticket"]},
+                "source": {"type": "string", "enum": ["all", "checklist", "delegation", "ticket", "bill"], "description": "bill = ERP Bill and Billing Data (BWMS) tokens."},
             },
             "required": ["period"],
             "additionalProperties": False,
@@ -282,8 +283,8 @@ ATTACH = {"type": "boolean", "description": "Attach the file the asker last sent
 VALUES = {"type": "object", "description": "Form answers keyed by field key (from the form tool).",
           "additionalProperties": True}
 ACTION_TOOLS = [
-    {"name": "task_status", "description": "Where is a task? ANY task id, anyone may ask: FMS (e.g. ESTI-581, or a number with fms name), delegation (DEL-…), ticket (ST-…), MOM (MOM 52). Gives FMS, current step and its title, who has it, since when / waiting time, deadline / overdue, next step(s), and whether the asker can submit / cancel it.",
-     "input_schema": {"type": "object", "properties": {"ref": {"type": "string"}, "kind": {"type": "string", "enum": ["fms", "delegation", "ticket", "mom"]},
+    {"name": "task_status", "description": "Where is a task? ANY task id, anyone may ask: FMS (e.g. ESTI-581, or a number with fms name), delegation (DEL-…), ticket (ST-…), MOM (MOM 52), bill (ERP token no. or BWMS bill no.; kind=bill). Gives FMS, current step and its title, who has it, since when / waiting time, deadline / overdue, next step(s), and whether the asker can submit / cancel it.",
+     "input_schema": {"type": "object", "properties": {"ref": {"type": "string"}, "kind": {"type": "string", "enum": ["fms", "delegation", "ticket", "mom", "bill"]},
                                                         "fms": {"type": "string", "description": "FMS name words, when the id is only a number"}},
                       "required": ["ref"], "additionalProperties": False}},
     {"name": "portal_guide", "description": "How to use the Together We Can portal (togetherwecan.alcoverealty.in): what a module is, menu path, steps, form fields, rules, who may do it. Topic e.g. 'create delegation', 'raise support ticket', 'MOM', 'submit FMS step', 'checklist mark done', 'leave'. Empty topic lists the topics.",
