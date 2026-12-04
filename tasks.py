@@ -545,6 +545,14 @@ def _fms_columns():
     return out
 
 
+def _txt(expr):
+    """Text in one charset and collation, whatever the column is: a bare NULL
+    (missing column) or a binary / latin1 column can't take COLLATE directly
+    ("COLLATION 'utf8mb4_general_ci' is not valid for CHARACTER SET 'binary'"),
+    and one such schema failed its whole UNION group."""
+    return f"CONVERT({expr} USING utf8mb4) {_COLL}"
+
+
 def _fms_branch(db, cols, codes):
     if "task_id" not in cols or "status" not in cols:
         return None
@@ -553,10 +561,10 @@ def _fms_branch(db, cols, codes):
         return None
     pool = _FMS_POOL.get(db.lower())
     lst = _in_list(codes)
-    match = f"UPPER(TRIM(`{doer}`)) {_COLL} IN ({lst})"
+    match = f"UPPER(TRIM({_txt(f'`{doer}`')})) IN ({lst})"
     if pool and pool in cols and pool != doer:
         match = "(" + match + " OR " + " OR ".join(
-            f"LOCATE('{c}', UPPER(COALESCE(`{pool}`,''))) > 0" for c in codes) + ")"
+            f"LOCATE('{c}', UPPER(COALESCE({_txt(f'`{pool}`')},''))) > 0" for c in codes) + ")"
     where = [_FMS_WHERE.get(db.lower(), "LOWER(`status`) = 'pending'"), match]
     if "current_stage" in cols and db.lower() not in _FMS_WHERE:
         where += ["COALESCE(`current_stage`,'') NOT IN ('Completed','Estimation')",
@@ -570,10 +578,10 @@ def _fms_branch(db, cols, codes):
     stage = "`current_stage`" if "current_stage" in cols else "NULL"
     proj = "`project`" if "project" in cols else "NULL"
     fms = "`fms_name`" if "fms_name" in cols else "NULL"
-    return (f"SELECT '{db}' AS db, {fms} {_COLL} AS fms, CAST(`task_id` AS CHAR) {_COLL} AS task_id, "
-            f"CAST({name} AS CHAR) {_COLL} AS task, CAST({stage} AS CHAR) {_COLL} AS stage, "
-            f"CAST({proj} AS CHAR) {_COLL} AS project, {planned} AS planned, "
-            f"UPPER(TRIM(`{doer}`)) {_COLL} AS emp FROM `{db}`.`tasks` WHERE {' AND '.join(where)}")
+    return (f"SELECT {_txt(repr(db))} AS db, {_txt(fms)} AS fms, {_txt('`task_id`')} AS task_id, "
+            f"{_txt(name)} AS task, {_txt(stage)} AS stage, "
+            f"{_txt(proj)} AS project, {planned} AS planned, "
+            f"UPPER(TRIM({_txt(f'`{doer}`')})) AS emp FROM `{db}`.`tasks` WHERE {' AND '.join(where)}")
 
 
 def get_fms_pending(scope, who="me"):
