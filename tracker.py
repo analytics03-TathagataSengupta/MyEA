@@ -256,12 +256,16 @@ def _bills(ref):
     dashboard counts), and its trail. Bills move in the ERP / BWMS, not here."""
     t = tasks
     num = re.sub(r"\D", "", ref)
-    conds = [f"{t._txt('t.token_description')} = {_lit(ref)}", f"{t._txt('t.token_name')} = {_lit(ref)}"]
+    # Bill no. (26-27/548), BWMS bill no., vendor / invoice (token name is
+    # "VENDOR = INVOICE"), token id or transaction id.
+    conds = [f"{t._txt(t.BILL_DESC)} = {_lit(ref)}", f"{t._txt('t.token_name')} = {_lit(ref)}"]
+    if len(ref) >= 4:
+        conds.append(f"{t._txt('t.token_name')} LIKE CONCAT('%= ', {_lit(ref)})")
     if num and len(num) <= 18 and num == re.sub(r"^(BILL|TOKEN|ERPB|ERP)[-\s#]*", "", ref.upper()):
         conds += [f"t.token_id = {int(num)}", f"t.transaction_id = {int(num)}"]
-    key = t._txt(t.BILL_NO)
+    key = t._txt(t.BILL_KEY)
     rows = t._q(f"""
-        SELECT t.transaction_id, {key} AS bill_no, {t._txt(t.BILL_NAME)} AS name,
+        SELECT t.transaction_id, {key} AS bill_key, {t._txt(t.BILL_NO)} AS bill_no, {t._txt(t.BILL_NAME)} AS name,
                {t._txt('t.token_type')} AS type, {t._txt('t.project')} AS project,
                {t._txt('t.to_user_category')} AS stage, {t._txt('t.to_user')} AS to_user,
                UPPER(TRIM({t._txt('t.actual_emp_code')})) AS emp, {t._txt('t.remark')} AS remark,
@@ -270,7 +274,7 @@ def _bills(ref):
           FROM bill_erp_data.task_updates t
           JOIN (SELECT DISTINCT {key} AS k FROM bill_erp_data.task_updates t
                  WHERE {' OR '.join(conds)}) m ON m.k = {key}
-         ORDER BY bill_no, t.tdate, t.transaction_id
+         ORDER BY bill_key, t.tdate, t.transaction_id
     """, database="bill_erp_data", limit=200)
     if not rows:
         return []
@@ -280,9 +284,10 @@ def _bills(ref):
         return (names.get(r.get("emp")) or ("Auditor" if re.fullmatch(r"(external )?auditor\d*", tu.lower()) else tu)
                 or "-")
     out = []
-    for bill_no in dict.fromkeys(r["bill_no"] for r in rows):
-        trail = [r for r in rows if r["bill_no"] == bill_no]
+    for bill_key in dict.fromkeys(r["bill_key"] for r in rows):
+        trail = [r for r in rows if r["bill_key"] == bill_key]
         last = trail[-1]
+        bill_no = last.get("bill_no") or bill_key
         open_ = [r for r in trail if str(r.get("pending")) in ("1", "True")]
         x = {"kind": t.bill_group(last["transaction_id"]), "bill_no": bill_no, "task": last.get("name"),
              "type": last.get("type"), "project": last.get("project"), "erp_status": last.get("erp_status"),
@@ -332,7 +337,8 @@ def task_status(scope, ref, kind="", fms_hint=""):
         return {"found": 0, "note": f"No {kind} {ref}."}
     bill_note = {"note": "Bills move in the ERP / BWMS: the person it is with acts there. Anyone may see a "
                          "bill's status here."}
-    if kind in ("bill", "erp_bill", "billing") or re.match(r"^(BILL|TOKEN|ERPB)", up):
+    if (kind in ("bill", "erp_bill", "billing") or re.match(r"^(BILL|TOKEN|ERPB)", up)
+            or re.fullmatch(r"\d{2}-\d{2}/\d+", up)):          # ERP bill no., e.g. 26-27/548
         bills = _bills(re.sub(r"^(BILL|TOKEN|ERPB)[-#:]*", "", up) if kind not in ("bill", "erp_bill", "billing") else ref)
         if bills or kind:
             return {"found": len(bills), "tasks": bills, **bill_note} if bills else {"found": 0, "note": f"No bill {ref}."}

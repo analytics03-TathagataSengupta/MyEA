@@ -360,8 +360,13 @@ BILL_NOT_GODOWN = "COALESCE(t.to_user_category, '') <> 'Godown'"
 BILL_PENDING = ("t.is_view = 1 AND t.actual_time IS NULL AND " + BILL_NOT_GODOWN + " AND " + BILL_FRESH +
                 " AND (t.transaction_id >= 7000000000000000 OR t.status_description = 'Pending')")
 BILL_NAME = "COALESCE(NULLIF(TRIM(t.token_name), ''), NULLIF(TRIM(t.token_type), ''))"
-BILL_NO = ("IF(t.transaction_id >= 7000000000000000, t.token_description, "
-           "CAST(t.token_id AS CHAR))")
+# The bill number people quote (ERP "Token_Desc", e.g. 26-27/548) is stored
+# with trailing line breaks; the BWMS bill number is token_description too.
+BILL_DESC = "TRIM(REPLACE(REPLACE(t.token_description, CHAR(10), ''), CHAR(13), ''))"
+# One bill = one ERP token id, or one BWMS bill number.
+BILL_KEY = f"IF(t.transaction_id >= 7000000000000000, {BILL_DESC}, CAST(t.token_id AS CHAR))"
+BILL_NO = (f"IF(t.transaction_id >= 7000000000000000, {BILL_DESC}, "
+           f"CONCAT_WS(' / token ', NULLIF({BILL_DESC}, ''), t.token_id))")
 
 
 def bill_group(transaction_id):
