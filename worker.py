@@ -20,7 +20,7 @@ import store
 import whatsapp
 
 log = logging.getLogger("worker")
-_K_CURSOR = "wa.cursor"
+_K_CURSOR = f"wa.cursor.{config.WA_PHONE_ID}"   # per phone: a new number starts fresh
 _K_STATE = "wa.poller"      # shared, so every gunicorn worker's dashboard sees it
 _state = {"running": False, "last_ok": None, "last_error": None}
 _lock_file = None
