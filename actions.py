@@ -1418,6 +1418,68 @@ def _exec_qsh(p, actor, phone):
             "photo": "Closure photo added.", "upload_done": "Closure submitted for approval."}[p["step"]] + f" (QSH {p['id']})"
 
 
+# ── cancel any task: the full-access list only (owner, 04-Dec-2026) ─────────
+def prepare_cancel(scope, phone, kind, task_id, remarks="", db=""):
+    if not scope.all_access:
+        raise tasks.ScopeError("Only the full-access team can cancel tasks from WhatsApp; ask your HOD or the PC.")
+    kind = (kind or "").strip().lower()
+    reason = (remarks or "").strip()
+    if not reason:
+        raise tasks.ScopeError("Give the reason for cancelling.")
+    me = scope.me["emp_code"]
+    if kind in ("ticket", "support_ticket", "st"):
+        return prepare_ticket_update(scope, phone, task_id, "Cancel", reason)
+    if kind == "delegation":
+        tid = _id_ok(task_id, "delegation id")
+        d = _read_one("SELECT id, task_id, emp_code, task_name, status FROM alcovedb_2024.delegation_tasks "
+                      "WHERE task_id = %s ORDER BY id DESC LIMIT 1", (tid,))
+        if not d:
+            raise tasks.ScopeError(f"No delegation {tid}.")
+        if d["status"] not in ("Pending", "Revision"):
+            raise tasks.ScopeError(f"Delegation {tid} is already {d['status']}.")
+        params = {"kind": "delegation", "row": d["id"], "id": tid, "remarks": reason[:1000]}
+        what = f"delegation *{tid}*: {d['task_name']} ({(employee(d['emp_code']) or {}).get('name') or d['emp_code']})"
+    elif kind == "mom":
+        tid = _id_ok(task_id, "MOM task id")
+        r = _read_one("SELECT task_id, task, status FROM mom.tasks WHERE is_view = 1 AND task_id = %s", (tid,))
+        if not r:
+            raise tasks.ScopeError(f"No live MOM task {tid}.")
+        params = {"kind": "mom", "id": tid, "remarks": reason[:1000]}
+        what = f"MOM task {tid}: {r['task']}"
+    elif kind == "fms":
+        with writes.engine_ctx(me) as e:
+            defn, task = _load_task(e, db, task_id)
+        if str(task.get("status") or "").lower() in ("cancelled", "completed", "done"):
+            raise tasks.ScopeError(f"#{task_id} is already {task.get('status')}.")
+        params = {"kind": "fms", "fms_key": defn["fms_key"], "task_db": db, "id": str(task_id), "remarks": reason[:1000]}
+        what = f"*{defn['title']}* #{task_id}: {task.get('task_name')} (at {task.get('current_stage')})"
+    else:
+        raise tasks.ScopeError("Cancel what: fms, delegation, ticket or mom?")
+    return propose(phone, "cancel", params, f"CANCEL {what}\n• Reason: {reason}", me)
+
+
+def _exec_cancel(p, actor):
+    if p["kind"] == "delegation":
+        with writes.tx() as cur:
+            cur.execute("UPDATE alcovedb_2024.delegation_tasks SET status = 'Cancel', updated_at = NOW(), "
+                        "remarks = %s, created_by = %s WHERE id = %s AND status IN ('Pending', 'Revision')",
+                        (p["remarks"], actor, p["row"]))
+            n = cur.rowcount
+    elif p["kind"] == "mom":
+        with writes.tx() as cur:
+            cur.execute("UPDATE mom.tasks SET is_view = 0 WHERE task_id = %s AND is_view = 1", (p["id"],))
+            n = cur.rowcount
+    else:
+        with writes.engine_ctx(actor) as e:
+            try:
+                n = 1 if e.fms_cancel(p["fms_key"], p["id"], p["remarks"], None, actor) else 0
+            except e.FmsError as exc:
+                raise writes.WriteError(str(exc))
+    if not n:
+        raise writes.WriteError("Nothing was cancelled: the task changed meanwhile.")
+    return f"Cancelled ({p['kind']} {p['id']})."
+
+
 # ── run a confirmed action ──────────────────────────────────────────────────
 def execute(phone, dry_run=False):
     p = pending(phone)
@@ -1450,6 +1512,8 @@ def execute(phone, dry_run=False):
             return _exec_curing(prm, actor)
         if p["action"] == "qsh":
             return _exec_qsh(prm, actor, phone)
+        if p["action"] == "cancel":
+            return _exec_cancel(prm, actor)
         if p["action"] == "pms_entry":
             return _exec_pms_entry(prm, actor)
         if p["action"] == "handover":

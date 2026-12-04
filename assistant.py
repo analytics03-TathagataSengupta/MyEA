@@ -27,6 +27,7 @@ import anthropic
 import actions
 import attachments
 import config
+import guide
 import mcp_client
 import pdf_report
 import tasks
@@ -96,6 +97,11 @@ their director's doers; full access: anyone). Raise a support ticket (prepare_ti
 colleague. Raise an FMS task (fms_raisable → fms_raise_form → prepare_fms_raise) or submit their \
 FMS step (get_fms_pending gives db + task_id → fms_step_form → prepare_fms_submit). Apply for \
 leave for themselves (leave_types → prepare_leave). Look up a colleague (directory_search).
+- Portal guide / training: for "how do I…", "what is…" about the portal, call portal_guide and \
+teach from it step by step (menu path, fields, rules) in their language; offer to do it for them \
+on WhatsApp when the bot can. For an FMS's flow: fms_catalog (find it) → fms_flow, and explain \
+the steps in order (who, time allowed, what each decision does); when they want the signed copy \
+or the flowchart, call send_signed_flowchart. Never invent menu paths or fields.
 - Complete work: close / cancel / extend a support ticket (prepare_ticket_update), mark checklist \
 items done (prepare_checklist_done, ids from get_tasks), complete or revise a delegation \
 (prepare_delegation_update), MOM action items (mom_tasks → prepare_mom_update), PMS daily actuals \
@@ -271,6 +277,14 @@ ATTACH = {"type": "boolean", "description": "Attach the file the asker last sent
 VALUES = {"type": "object", "description": "Form answers keyed by field key (from the form tool).",
           "additionalProperties": True}
 ACTION_TOOLS = [
+    {"name": "portal_guide", "description": "How to use the Together We Can portal (togetherwecan.alcoverealty.in): what a module is, menu path, steps, form fields, rules, who may do it. Topic e.g. 'create delegation', 'raise support ticket', 'MOM', 'submit FMS step', 'checklist mark done', 'leave'. Empty topic lists the topics.",
+     "input_schema": {"type": "object", "properties": {"topic": {"type": "string"}}, "required": ["topic"], "additionalProperties": False}},
+    {"name": "fms_catalog", "description": "The FMS (workflows) on the portal, optionally filtered by words of the name; with fms_key and whether a signed flowchart exists.",
+     "input_schema": {"type": "object", "properties": {"query": {"type": "string"}}, "additionalProperties": False}},
+    {"name": "fms_flow", "description": "One FMS's full flow from its live definition: every step in order, doer (by project where it differs), backup, time allowed, decisions and where each leads, how-to, form fields per step, and the raise form.",
+     "input_schema": {"type": "object", "properties": {"fms_key": {"type": "string", "description": "fms_key, or the FMS name"}}, "required": ["fms_key"], "additionalProperties": False}},
+    {"name": "send_signed_flowchart", "description": "Send the FMS's signed (approved) flowchart PDF on WhatsApp. part: only for FMS with several charts (e.g. Purchase, Sales Collection).",
+     "input_schema": {"type": "object", "properties": {"fms_key": {"type": "string"}, "part": {"type": "string"}}, "required": ["fms_key"], "additionalProperties": False}},
     {"name": "directory_search", "description": "Employee directory: name, code, designation, department, company, location, official email, office phone, HOD, reporting manager and director. Search by name, code, department or designation.",
      "input_schema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"], "additionalProperties": False}},
     {"name": "prepare_delegation", "description": "Prepare a new delegation task (asks the asker to confirm).",
@@ -351,6 +365,16 @@ ACTION_TOOLS = [
 ]
 
 
+# Full access only: cancel any task (owner, 04-Dec-2026).
+CANCEL_TOOLS = [
+    {"name": "prepare_cancel", "description": "Cancel a task: kind fms (db + task_id from get_fms_pending), delegation (task_id), ticket (number) or mom (task_id). Reason required.",
+     "input_schema": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["fms", "delegation", "ticket", "mom"]},
+                                                        "task_id": {"type": "string"}, "db": {"type": "string"},
+                                                        "remarks": {"type": "string"}},
+                      "required": ["kind", "task_id", "remarks"], "additionalProperties": False}},
+]
+
+
 # Full access only (access.py): free-form, read-only, through alcove_mcp_server
 # so its own guard, redaction and audit apply. Never offered to anyone else.
 _SQL_PROPS = {
@@ -390,7 +414,7 @@ def tools_for(scope):
         return TOOLS[:i] + ACTION_TOOLS + TOOLS[i:]
     # Data tools before reply/stay_silent so the tool list stays a stable prefix for caching.
     i = _TOOL_ORDER.index("make_pdf")
-    return TOOLS[:i] + ACTION_TOOLS + FULL_TOOLS + TOOLS[i:]
+    return TOOLS[:i] + ACTION_TOOLS + CANCEL_TOOLS + FULL_TOOLS + TOOLS[i:]
 
 
 class Answer:
@@ -414,6 +438,8 @@ def _pdf_name(name, title):
 
 
 _ACTIONS = {
+    "prepare_cancel": lambda sc, ph, a: actions.prepare_cancel(sc, ph, a.get("kind"), a.get("task_id"),
+                                                               a.get("remarks") or "", a.get("db") or ""),
     "directory_search": lambda sc, ph, a: {"people": actions.directory(a.get("query"))},
     "prepare_delegation": lambda sc, ph, a: actions.prepare_delegation(sc, ph, a.get("who"), a.get("task_name"),
                                                                        a.get("due"), a.get("remarks") or ""),
@@ -455,6 +481,18 @@ _ACTIONS = {
 
 
 def _run_tool(scope, name, args, state):
+    if name == "portal_guide":
+        return guide.portal_guide(args.get("topic"))
+    if name == "fms_catalog":
+        return {"fms": guide.fms_catalog(args.get("query") or "")}
+    if name == "fms_flow":
+        return guide.fms_flow(args.get("fms_key"))
+    if name == "send_signed_flowchart":
+        docs = guide.signed_flowchart(args.get("fms_key"), args.get("part") or "")
+        room = 5 - len(state["files"])
+        state["files"].extend(docs[:max(room, 0)])
+        return {"queued": [d[1] for d in docs[:max(room, 0)]],
+                "note": "The PDF(s) go out with your reply; say so briefly."}
     if name in _ACTIONS:
         if not state.get("phone"):
             raise tasks.ScopeError("This can only be done from WhatsApp.")
