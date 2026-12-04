@@ -31,6 +31,7 @@ import guide
 import mcp_client
 import pdf_report
 import tasks
+import tracker
 import writes
 
 log = logging.getLogger("assistant")
@@ -97,6 +98,10 @@ their director's doers; full access: anyone). Raise a support ticket (prepare_ti
 colleague. Raise an FMS task (fms_raisable → fms_raise_form → prepare_fms_raise) or submit their \
 FMS step (get_fms_pending gives db + task_id → fms_step_form → prepare_fms_submit). Apply for \
 leave for themselves (leave_types → prepare_leave). Look up a colleague (directory_search).
+- "Where is my task / status of X": task_status, for ANY task id from anyone (no scope limit). \
+Say the FMS, current step (title), who has it, how long it has waited, deadline or overdue, and \
+what comes next. If the asker can_submit, offer to submit it for them; only the full-access team \
+may cancel. When one id matches several tasks, show each.
 - Portal guide / training: for "how do I…", "what is…" about the portal, call portal_guide and \
 teach from it step by step (menu path, fields, rules) in their language; offer to do it for them \
 on WhatsApp when the bot can. For an FMS's flow: fms_catalog (find it) → fms_flow, and explain \
@@ -277,6 +282,10 @@ ATTACH = {"type": "boolean", "description": "Attach the file the asker last sent
 VALUES = {"type": "object", "description": "Form answers keyed by field key (from the form tool).",
           "additionalProperties": True}
 ACTION_TOOLS = [
+    {"name": "task_status", "description": "Where is a task? ANY task id, anyone may ask: FMS (e.g. ESTI-581, or a number with fms name), delegation (DEL-…), ticket (ST-…), MOM (MOM 52). Gives FMS, current step and its title, who has it, since when / waiting time, deadline / overdue, next step(s), and whether the asker can submit / cancel it.",
+     "input_schema": {"type": "object", "properties": {"ref": {"type": "string"}, "kind": {"type": "string", "enum": ["fms", "delegation", "ticket", "mom"]},
+                                                        "fms": {"type": "string", "description": "FMS name words, when the id is only a number"}},
+                      "required": ["ref"], "additionalProperties": False}},
     {"name": "portal_guide", "description": "How to use the Together We Can portal (togetherwecan.alcoverealty.in): what a module is, menu path, steps, form fields, rules, who may do it. Topic e.g. 'create delegation', 'raise support ticket', 'MOM', 'submit FMS step', 'checklist mark done', 'leave'. Empty topic lists the topics.",
      "input_schema": {"type": "object", "properties": {"topic": {"type": "string"}}, "required": ["topic"], "additionalProperties": False}},
     {"name": "fms_catalog", "description": "The FMS (workflows) on the portal, optionally filtered by words of the name; with fms_key and whether a signed flowchart exists.",
@@ -324,7 +333,7 @@ ACTION_TOOLS = [
      "input_schema": {"type": "object", "properties": {"handover_id": {"type": "string"}, "to_who": {"type": "string"},
                                                         "kinds": {"type": "array", "items": {"type": "string", "enum": ["checklist", "delegation", "ticket"]}}},
                       "required": ["handover_id", "to_who"], "additionalProperties": False}},
-    {"name": "prepare_ticket_update", "description": "Close (complete), cancel or extend a support ticket. Raiser or solver may close; solver (or their HOD) may cancel/extend; full access: any ticket.",
+    {"name": "prepare_ticket_update", "description": "Close (complete), cancel or extend a support ticket. Raiser or solver may close; the solver may extend; full access: any ticket. Cancel: full access only (use prepare_cancel).",
      "input_schema": {"type": "object", "properties": {"ticket_id": {"type": "string", "description": "e.g. 1234 or ST-1234"},
                                                         "action": {"type": "string", "enum": ["Complete", "Cancel", "Extend"]},
                                                         "remarks": {"type": "string"}, "new_date": {"type": "string", "description": "Extend only: YYYY-MM-DD HH:MM"}},
@@ -332,7 +341,7 @@ ACTION_TOOLS = [
     {"name": "prepare_checklist_done", "description": "Mark checklist items done now (ids from get_tasks, source Checklist). Only the item's doer; full access: anyone's.",
      "input_schema": {"type": "object", "properties": {"ids": {"type": "array", "items": {"type": "string"}}},
                       "required": ["ids"], "additionalProperties": False}},
-    {"name": "prepare_delegation_update", "description": "Complete a delegation, or revise its due date (Revision, needs new_date YYYY-MM-DD and remarks). id = the delegation task_id from get_tasks. Own or team's; full access: anyone's.",
+    {"name": "prepare_delegation_update", "description": "Complete a delegation, or revise its due date (Revision, needs new_date YYYY-MM-DD and remarks). id = the delegation task_id from get_tasks. The doer's own; full access: anyone's.",
      "input_schema": {"type": "object", "properties": {"task_id": {"type": "string"}, "action": {"type": "string", "enum": ["Complete", "Revision"]},
                                                         "remarks": {"type": "string"}, "new_date": {"type": "string"}},
                       "required": ["task_id", "action"], "additionalProperties": False}},
@@ -481,6 +490,8 @@ _ACTIONS = {
 
 
 def _run_tool(scope, name, args, state):
+    if name == "task_status":
+        return tracker.task_status(scope, args.get("ref"), args.get("kind") or "", args.get("fms") or "")
     if name == "portal_guide":
         return guide.portal_guide(args.get("topic"))
     if name == "fms_catalog":

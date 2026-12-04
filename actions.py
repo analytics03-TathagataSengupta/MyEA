@@ -12,6 +12,8 @@ Every write is two steps (owner's rule, 03-Dec-2026: always confirm):
                (bot.py decides that, not the model), within CONFIRM_TTL_MIN.
 
 Who may do what (access.py tiers, plus each portal's own rule):
+  update       a task's own doer or the full-access list (owner, 04-Dec-2026);
+               cancel: the full-access list only.
   delegation   to anyone in the asker's scope: themselves, their HOD team,
                their doers, an EA's director's doers; full access: anyone.
   ticket       any active employee as solver (the intrasite's own rule).
@@ -886,6 +888,8 @@ def prepare_ticket_update(scope, phone, ticket_id, action="Complete", remarks=""
         (action or "Complete").strip().lower(), action)
     if action not in ("Complete", "Cancel", "Extend"):
         raise tasks.ScopeError("Choose: close (complete), cancel or extend.")
+    if action == "Cancel" and not scope.all_access:
+        raise tasks.ScopeError("Only the full-access team can cancel a ticket.")
     t = _read_one("SELECT id, status, task_name, UPPER(TRIM(raiser_emp_code)) AS raiser, "
                   "UPPER(TRIM(solver_emp_code)) AS solver, new_complete_date, complete_date "
                   "FROM alcovedb_2024.support_tickets WHERE id = %s", (tid,))
@@ -893,9 +897,9 @@ def prepare_ticket_update(scope, phone, ticket_id, action="Complete", remarks=""
         raise tasks.ScopeError(f"No ticket ST-{tid}.")
     me = scope.me["emp_code"]
     if action == "Complete":
-        ok = me in (t["raiser"], t["solver"]) or scope.allows(t["solver"])
-    else:                                   # cancel / extend: the solver's side, as the API
-        ok = me == t["solver"] or scope.allows(t["solver"])
+        ok = me in (t["raiser"], t["solver"])           # as the portal's /close_ticket
+    else:                                   # cancel / extend: the solver (owner 04-Dec-2026: doer or full access)
+        ok = me == t["solver"]
     if not (ok or scope.all_access):
         raise tasks.ScopeError(f"ST-{tid} is not yours to {action.lower()}.")
     if t["status"] not in ("Pending", "Revision", "Re-Open"):
@@ -1017,8 +1021,8 @@ def prepare_delegation_update(scope, phone, task_id, action="Complete", remarks=
                   "ORDER BY id DESC LIMIT 1", (tid,))
     if not d:
         raise tasks.ScopeError(f"No delegation {tid}.")
-    if not scope.allows(d["emp"]):
-        raise tasks.ScopeError(f"Delegation {tid} is not yours or your team's.")
+    if d["emp"] != scope.me["emp_code"] and not scope.all_access:   # owner 04-Dec-2026: doer or full access
+        raise tasks.ScopeError(f"Delegation {tid} is not yours; only its doer or the full-access team can update it.")
     if d["status"] not in ("Pending", "Revision"):
         raise tasks.ScopeError(f"Delegation {tid} is already {d['status']}.")
     params = {"row": d["id"], "task_id": tid, "action": action, "remarks": (remarks or "").strip()[:1000]}
