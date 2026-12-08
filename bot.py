@@ -35,7 +35,9 @@ AMBIGUOUS_MSG = ("This number is registered to more than one employee, so I can'
                  "are. Please ask the Systems team to correct it.")
 
 # One answer at a time per chat keeps follow-ups in order.
-MAX_AGE_S = 15 * 60          # never answer a message older than this
+MAX_AGE_S = 15 * 60          # never answer a message the gateway got longer ago than this
+MAX_LATE_S = 6 * 3600        # nor one SENT longer ago than this, however late it arrived
+LATE_NOTE_MIN = 10           # a reply to a message that arrived this late says so
 _TAG_RE = (re.compile(r"(?<![\w#])" + re.escape(config.TRIGGER_TAG) + r"\b", re.IGNORECASE)
            if config.TRIGGER_TAG else None)
 NO_VOICE_MSG = ("Voice notes need a working speech service, which isn't set up yet. "
@@ -82,12 +84,22 @@ def handle_message(msg):
     wa_key = msg.get("waKey")
     if not phone or not wa_key:
         return
-    try:
-        sent = datetime.fromisoformat((msg.get("waTimestamp") or "").replace("Z", "+00:00"))
-        if (datetime.now(timezone.utc) - sent).total_seconds() > MAX_AGE_S:
-            return                               # stale (replay or catch-up after downtime)
-    except ValueError:
-        pass
+    # Stale = the GATEWAY got it more than MAX_AGE_S ago (a replay, or catch-up
+    # after the bot was down). Not the phone's send time: when the gateway's
+    # WhatsApp session is reconnecting, messages reach it 20-70 min late
+    # (7-Dec-2026) and were dropped unseen; those are answered now, with a note.
+    sent, got = _ts(msg.get("waTimestamp")), _ts(msg.get("receivedAt")) or _ts(msg.get("waTimestamp"))
+    now_ = datetime.now(timezone.utc)
+    stale = None
+    if got and (now_ - got).total_seconds() > MAX_AGE_S:
+        stale = f"reached the bot {int((now_ - got).total_seconds() // 60)} min ago (bot was down?)"
+    elif sent and (now_ - sent).total_seconds() > MAX_LATE_S:
+        stale = f"sent {int((now_ - sent).total_seconds() // 3600)} h ago"
+    if stale:
+        if not _TAG_RE and store.claim_message(wa_key, phone, chat.get("displayName") or "", "text"):
+            store.finish_message(wa_key, outcome="skipped", detail="too old: " + stale)
+        return
+    msg["_late_min"] = int((got - sent).total_seconds() // 60) if sent and got else 0
 
     mtype = msg.get("type")
     kind = "voice" if mtype in ("voice", "audio") else ("text" if mtype == "text" else "other")
@@ -139,6 +151,22 @@ def _stash_media(msg, phone):
     ext = {"image": "jpg", "video": "mp4"}.get(msg.get("type"), "pdf")
     store.put("media." + phone, {"msg": msg, "at": time.time(),
                                  "name": media.get("fileName") or f"whatsapp_{msg.get('type')}.{ext}"})
+
+
+def _ts(v):
+    try:
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00")) if v else None
+    except ValueError:
+        return None
+
+
+def _late_note(msg):
+    m = msg.get("_late_min") or 0
+    if m < LATE_NOTE_MIN:
+        return ""
+    sent = _ts(msg.get("waTimestamp"))
+    at = sent.astimezone(tasks.TZ).strftime("%H:%M") if sent else ""
+    return f"_(Your message{' of ' + at if at else ''} reached me {m} min late; WhatsApp delivered it late.)_\n\n"
 
 
 def _say(to, wa_key, text, detail):
@@ -224,8 +252,8 @@ def _answer(msg, wa_key, phone, kind, invoked):
         store.finish_message(wa_key, outcome="silent", detail=ans.reason[:300])
         return
 
-    whatsapp.send_text(to, ans.text, f"ea-{wa_key}", reply_to=wa_key)
-    detail = f"lang {ans.language}"
+    whatsapp.send_text(to, _late_note(msg) + ans.text, f"ea-{wa_key}", reply_to=wa_key)
+    detail = f"lang {ans.language}" + (f", arrived {msg['_late_min']} min late" if msg.get("_late_min") else "")
     if ans.pdf:
         data, fname = ans.pdf
         try:
