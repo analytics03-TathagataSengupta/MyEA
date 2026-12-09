@@ -36,7 +36,10 @@ import writes
 
 log = logging.getLogger("assistant")
 _client = None
-MAX_STEPS = 10
+STEP_LIMIT_MSG = ("Sorry, that needed more lookups than I can do in one go. Please ask one thing at a "
+                  "time, e.g. \"status of ESTI-581\" or \"my pending checklist today\".")
+MAX_STEPS = 24          # tool rounds per question; the last ones must reply (never silent)
+WRAP_UP_AT = MAX_STEPS - 3
 LANGS = ["en", "hi", "bn", "hinglish", "benglish"]
 
 SYSTEM = """You are the Executive Assistant on an Alcove Realty (Kolkata) employee's WhatsApp number. \
@@ -586,7 +589,7 @@ def answer(scope, message_text, history, was_voice=False, invoked=False, phone=N
             ans.files = state["files"]
         return ans
 
-    for _ in range(MAX_STEPS):
+    for step in range(MAX_STEPS):
         resp = _anthropic().beta.messages.create(
             model=config.CLAUDE_MODEL,
             max_tokens=16000,
@@ -650,6 +653,13 @@ def answer(scope, message_text, history, was_voice=False, invoked=False, phone=N
                 log.exception("tool %s failed", c.name)
                 results.append({"type": "tool_result", "tool_use_id": c.id, "is_error": True,
                                 "content": f"The task system could not be read just now ({str(exc)[:200]})."})
+        if step >= WRAP_UP_AT:
+            # Running out of rounds: answer with what is known so far rather
+            # than go silent (owner, 09-Dec-2026: "silent, too many steps").
+            results.append({"type": "text", "text": (
+                "No more lookups: call reply NOW with what you have found so far, in the asker's "
+                "language. Say briefly what you could not check and how they can ask for it.")})
         messages.append({"role": "user", "content": results})
 
-    return Answer(silent=True, reason="too many steps")
+    log.warning("tool loop hit %d steps without a reply", MAX_STEPS)
+    return done(Answer(text=STEP_LIMIT_MSG))
