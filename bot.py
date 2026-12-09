@@ -169,6 +169,45 @@ def _late_note(msg):
     return f"_(Your message{' of ' + at if at else ''} reached me {m} min late; WhatsApp delivered it late.)_\n\n"
 
 
+# "Please wait" while a long answer is being worked out (owner, 09-Dec-2026):
+# once after WAIT_FIRST_S, then "still working" every WAIT_AGAIN_S.
+WAIT_FIRST_S = 20
+WAIT_AGAIN_S = 120
+_WAIT_MSG = {
+    "bn": ("⏳ দেখছি, একটু অপেক্ষা করুন…", "⏳ এখনও খুঁজছি, আর একটু সময় দিন…"),
+    "hi": ("⏳ देख रहा हूँ, थोड़ा इंतज़ार कीजिए…", "⏳ अभी भी ढूँढ रहा हूँ, थोड़ा और समय दीजिए…"),
+    "en": ("⏳ Checking, please wait a moment…\n_Dekh raha hoon, thoda wait karo… / Dekhchhi, ektu wait koro…_",
+           "⏳ Still working on it, almost there…\n_Abhi bhi dekh raha hoon… / Ekhono dekhchhi…_"),
+}
+
+
+def _wait_lang(text):
+    if re.search(r"[\u0980-\u09FF]", text or ""):
+        return "bn"
+    if re.search(r"[\u0900-\u097F]", text or ""):
+        return "hi"
+    return "en"
+
+
+def _waiting_notes(to, wa_key, text):
+    """Sends "please wait" notes until the returned Event is set (the answer
+    is ready). A note that fails to send is only logged."""
+    first, again = _WAIT_MSG[_wait_lang(text)]
+    stop = threading.Event()
+
+    def run():
+        delay, n = WAIT_FIRST_S, 0
+        while n < 6 and not stop.wait(delay):      # at most 6 notes
+            try:
+                whatsapp.send_text(to, first if n == 0 else again, f"ea-wait{n}-{wa_key}", reply_to=wa_key)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("waiting note failed: %s", exc)
+            delay, n = WAIT_AGAIN_S, n + 1
+
+    threading.Thread(target=run, name=f"ea-wait-{wa_key[-6:]}", daemon=True).start()
+    return stop
+
+
 def _say(to, wa_key, text, detail):
     whatsapp.send_text(to, text, f"ea-{wa_key}", reply_to=wa_key)
     store.finish_message(wa_key, outcome="replied", reply=text, detail=detail)
@@ -241,12 +280,15 @@ def _answer(msg, wa_key, phone, kind, invoked):
 
     scope = tasks.scope_for(person, phone)
     history = store.get_history(phone, config.HISTORY_TURNS, config.HISTORY_MAX_AGE_MIN)
+    waiting = _waiting_notes(to, wa_key, text)
     try:
         ans = assistant.answer(scope, text, history, was_voice=(kind == "voice"), invoked=invoked,
                                phone=phone, pending=pend, handovers=actions.handovers_for(phone),
                                has_file=bool(actions._media(phone)))
     except mcp_client.NotConnected:
         return _say(to, wa_key, NOT_CONNECTED_MSG, "MCP not connected")
+    finally:
+        waiting.set()
 
     if ans.silent:
         store.finish_message(wa_key, outcome="silent", detail=ans.reason[:300])

@@ -38,7 +38,9 @@ log = logging.getLogger("assistant")
 _client = None
 STEP_LIMIT_MSG = ("Sorry, that needed more lookups than I can do in one go. Please ask one thing at a "
                   "time, e.g. \"status of ESTI-581\" or \"my pending checklist today\".")
-MAX_STEPS = 24          # tool rounds per question; the last ones must reply (never silent)
+# No limit on tool rounds (owner, 09-Dec-2026). Only a runaway loop is stopped:
+# far past anything a real question needs, it must answer with what it has.
+MAX_STEPS = 200
 WRAP_UP_AT = MAX_STEPS - 3
 LANGS = ["en", "hi", "bn", "hinglish", "benglish"]
 
