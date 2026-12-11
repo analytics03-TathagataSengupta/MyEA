@@ -28,6 +28,7 @@ from reportlab.graphics.charts.legends import Legend
 from reportlab.graphics.charts.linecharts import HorizontalLineChart
 from reportlab.graphics.charts.piecharts import Pie
 from reportlab.graphics.shapes import Drawing, String
+from reportlab.graphics.widgets.markers import makeMarker
 
 NAVY = colors.HexColor("#13294b")
 GOLD = colors.HexColor("#c9a227")
@@ -88,8 +89,13 @@ def chart(spec, width, reg="Helvetica"):
     series = [s for s in (spec.get("series") or []) if s.get("values")][:len(PALETTE)]
     if not labels or not series:
         return None
-    data = [[_num(v) for v in (s.get("values") or [])[:len(labels)]] +
-            [0.0] * max(0, len(labels) - len(s.get("values") or [])) for s in series]
+    # Line charts keep gaps (None) for missing points instead of drawing them as 0.
+    conv = (lambda v: None if v is None or v == "" else _num(v)) if kind == "line" else _num
+    pad = None if kind == "line" else 0.0
+    data = [[conv(v) for v in (s.get("values") or [])[:len(labels)]] +
+            [pad] * max(0, len(labels) - len(s.get("values") or [])) for s in series]
+    if kind == "line" and all(v is None for r in data for v in r):
+        return None
     if kind == "hbar":                  # reportlab draws the first category at the bottom
         labels, data = labels[::-1], [r[::-1] for r in data]
     h = 200 if kind != "hbar" else max(160, 16 * len(labels) + 50)
@@ -134,13 +140,15 @@ def chart(spec, width, reg="Helvetica"):
     if kind not in ("hbar",):
         c.categoryAxis.labels.angle = 30 if len(labels) > 6 else 0
         c.categoryAxis.labels.boxAnchor = "ne" if len(labels) > 6 else "n"
-    c.valueAxis.valueMin = min(0, min(min(r) for r in data))
+    c.valueAxis.valueMin = min(0, min((v for r in data for v in r if v is not None), default=0))
     c.valueAxis.gridStrokeColor = colors.HexColor("#d5dae3")
     c.valueAxis.visibleGrid = True
     for i in range(len(series)):
         if kind == "line":
             c.lines[i].strokeColor = PALETTE[i]
             c.lines[i].strokeWidth = 1.8
+            c.lines[i].symbol = makeMarker("FilledCircle", size=3.5, fillColor=PALETTE[i],
+                                           strokeColor=PALETTE[i])
         else:
             c.bars[i].fillColor = PALETTE[i]
             c.bars[i].strokeColor = None
