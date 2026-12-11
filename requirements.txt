@@ -7,3 +7,4 @@ openai>=1.60
 PyMySQL>=1.1
 reportlab>=4.2
 boto3>=1.34
+openpyxl>=3.1
