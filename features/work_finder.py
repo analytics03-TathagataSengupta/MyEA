@@ -244,8 +244,9 @@ def _extra_columns():
 
 def _columns():
     cols = dict(tasks._fms_columns())
-    for db, c in _extra_columns().items():
-        cols.setdefault(db, c)
+    if any(d not in cols for d in EXTRA_DBS):    # tasks.py includes them since 11-Dec-2026
+        for db, c in _extra_columns().items():
+            cols.setdefault(db, c)
     return cols
 
 

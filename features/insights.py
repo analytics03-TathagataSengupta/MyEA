@@ -194,7 +194,12 @@ def fms_defs():
         if _IDENT.match(str(r.get("task_db") or ""))])
 
 
+LEGACY_TITLES = {"requisition_issue": "Requisition / Issue (Process Sheet)", "help_slip": "Help Slip"}
+
+
 def _title_of(db, row_name=""):
+    if db in LEGACY_TITLES and not row_name:
+        return LEGACY_TITLES[db]
     titles = [d["title"] for d in fms_defs() if d["task_db"] == db]
     if row_name and str(row_name).strip() not in ("", "None", "NULL"):
         return str(row_name).strip()
@@ -251,11 +256,41 @@ def _name(info, code):
 
 
 # ── who is in the picture ───────────────────────────────────────────────────
+def resolve_fuzzy(scope, who):
+    """tasks.resolve_people, and when a name has no exact match, the closest
+    spelling (difflib ratio >= 0.85) among active people sharing any word (e.g. 'Khushboo Dhanuka' -> roster 'Khusboo Dhanuka'), inside the
+    asker's scope. Returns (codes, matched name or None)."""
+    try:
+        return tasks.resolve_people(scope, who), None
+    except tasks.ScopeError:
+        words = [w for w in re.sub(r"[^A-Za-z ]", " ", str(who or "")).split() if len(w) >= 3]
+        if not words:
+            raise
+        import difflib
+        like = " OR ".join(f"Person_Accountable LIKE '%{w}%'" for w in words[:4])
+        where = "" if scope.all_access else f"AND Emp_Code IN ({tasks._in_list(scope.codes)})"
+        rows = tasks._q("SELECT Emp_Code, Person_Accountable AS name FROM alcovedb_2024.Employee_Master "
+                        f"WHERE UPPER(TRIM(COALESCE(STATUS,''))) <> 'INACTIVE' AND ({like}) {where}", limit=300)
+        want = " ".join(words).lower()
+        best = {}
+        for r in rows:
+            name = re.sub(r"\s+", " ", str(r.get("name") or "").strip())
+            score = difflib.SequenceMatcher(None, want, name.lower()).ratio()
+            c = str(r.get("Emp_Code") or "").strip().upper()
+            if score >= 0.85 and tasks._CODE_RE.match(c):
+                best.setdefault(name, [score, set()])[1].add(c)
+                best[name][0] = max(best[name][0], score)
+        if len(best) != 1:
+            raise
+        name, (_, codes) = next(iter(best.items()))
+        return sorted(codes), name
+
+
 def team_under(scope, under, relation="either"):
     """Active employees whose HOD_ID (relation 'hod'), Reporting_DOER_id
     ('reporting') or either is the named person. Non-full askers: only inside
     their own scope."""
-    heads = tasks.resolve_people(scope, under)
+    heads, _ = resolve_fuzzy(scope, under)
     info = people(heads)
     names = {re.sub(r"\s+", " ", (info.get(c) or {}).get("name", c).lower()) for c in heads}
     if len(names) > 1:
@@ -1082,12 +1117,15 @@ def counts(scope, fms, raised_by="", period="", date_from=None, date_to=None, st
         a, b, plabel = None, None, "all open items (any raise date)"
     else:
         a, b, plabel = window("last_30_days")
-    raisers = None
+    raisers, fuzzy_notes = None, []
     if raised_by:
         raisers = set()
         for part in re.split(r",|;|\bor\b|\band\b", str(raised_by)):
             if part.strip():
-                raisers |= set(tasks.resolve_people(scope, part.strip()))
+                found, close = resolve_fuzzy(scope, part.strip())
+                raisers |= set(found)
+                if close:
+                    fuzzy_notes.append(f"'{part.strip()}' read as '{close}' (closest name on the roster).")
     limit = max(1, min(int(limit or 50), 100))
     t_now = tasks.now().replace(tzinfo=None)
     now_lit = f"'{t_now:%Y-%m-%d %H:%M:%S}'"
@@ -1241,7 +1279,7 @@ def counts(scope, fms, raised_by="", period="", date_from=None, date_to=None, st
         "by_source": per_source,
         **({"group_by": group_by, "groups": group_rows[:60]} if group_by else {}),
         **({"tasks": details_out, "tasks_not_listed": max(0, total - len(details_out))} if details else {}),
-        "notes": notes + ["The period is the raise date (created_at). Pending = the Master Pending dashboard rule "
+        "notes": fuzzy_notes + notes + ["The period is the raise date (created_at). Pending = the Master Pending dashboard rule "
                           "(status Pending, not stopped / cancelled)."]
         + ([] if scope.all_access else ["Only tasks raised by or assigned to people you may see are counted."]),
         **({"sources_failed": errors} if errors else {})}

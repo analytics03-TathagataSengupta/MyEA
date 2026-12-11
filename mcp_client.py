@@ -25,6 +25,8 @@ so they survive its restarts; the OAuth flow above is then unused. The token
 is used only after whoami confirms it is MCP_EXPECTED_EMAIL, as with OAuth.
 """
 
+import random
+import re
 import logging
 import base64
 import hashlib
@@ -354,8 +356,21 @@ def _tool_call_raw(token, name, args):
         s.close()
 
 
+_RATE_RE = re.compile(r"rate limit.*?(\d+)\s*s", re.I | re.S)
+
+
 def call_tool(name, args):
-    return _tool_call_raw(_access_token(), name, args)
+    """One tool call. The data server allows 60 requests a minute: a "Rate limit
+    reached ... try again in Ns" reply is retried (twice, waits up to 20 s), so
+    a burst does not silently drop sources. Longer waits (the hourly cap) fail."""
+    for attempt in range(3):
+        try:
+            return _tool_call_raw(_access_token(), name, args)
+        except MCPError as exc:
+            m_ = _RATE_RE.search(str(exc))
+            if not m_ or attempt == 2 or int(m_.group(1)) > 20:
+                raise
+            time.sleep(int(m_.group(1)) + 1 + random.random())
 
 
 def run_query(sql, database="alcovedb_2024", limit=500):

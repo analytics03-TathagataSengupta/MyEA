@@ -87,5 +87,28 @@ class OwnerSwitches(unittest.TestCase):
             self.assertEqual(ran, [1])
 
 
+class McpRateRetry(unittest.TestCase):
+    def test_retries_short_rate_limit_only(self):
+        import mcp_client
+        calls = []
+
+        def raw(tok, name, args):
+            calls.append(1)
+            if len(calls) == 1:
+                raise mcp_client.MCPError("Rate limit reached (60/min). Try again in 2s.")
+            return {"ok": True}
+        with mock.patch.object(mcp_client, "_tool_call_raw", raw), \
+                mock.patch.object(mcp_client, "_access_token", lambda: "t"), \
+                mock.patch.object(mcp_client.time, "sleep", lambda s: None):
+            self.assertEqual(mcp_client.call_tool("run_query", {}), {"ok": True})
+            self.assertEqual(len(calls), 2)
+
+            def hourly(tok, name, args):
+                raise mcp_client.MCPError("Rate limit reached (2000/hour). Try again in 1800s.")
+            with mock.patch.object(mcp_client, "_tool_call_raw", hourly):
+                with self.assertRaises(mcp_client.MCPError):
+                    mcp_client.call_tool("run_query", {})
+
+
 if __name__ == "__main__":
     unittest.main()

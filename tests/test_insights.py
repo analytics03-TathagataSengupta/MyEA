@@ -360,6 +360,19 @@ class CountsTest(Base):
                 self.assertNotIn("created_at` >=", q)
                 self.assertNotIn("REPLACE(", q)
 
+    def test_raised_by_close_spelling(self):
+        db = FakeDB(routes(**{
+            "LIKE '%Khushboo%Dhanuka%'": [],
+            "LIKE '%Dhanuka%'": [{"Emp_Code": "AR000759", "name": "Khusboo Dhanuka"},
+                                 {"Emp_Code": "AR000739", "name": "Pawan Kumar Dhanuka"}],
+            "GROUP BY g, st": [{"g": "", "st": "Pending", "n": 1, "overdue": 0}]}))
+        out, _ = self.run_tool(BOSS, {"fms": "purchase", "status": "pending", "raised_by": "Khushboo Dhanuka"}, db)
+        self.assertTrue(any("Khusboo Dhanuka" in n for n in out["notes"]))
+        q = next(q for q in db.queries if "GROUP BY g, st" in q)
+        self.assertIn("IN ('AR000759')", q)
+        with self.assertRaises(tasks.ScopeError):                    # nothing close enough
+            self.run_tool(BOSS, {"fms": "purchase", "raised_by": "Zebediah Dhanuka"}, db)
+
     def test_non_full_scope_and_refusal(self):
         db = FakeDB(routes(**{"GROUP BY g, st": [{"g": "", "st": "Pending", "n": 2, "overdue": 0}]}))
         out, _ = self.run_tool(HOD, {"fms": "purchase", "status": "pending"}, db)

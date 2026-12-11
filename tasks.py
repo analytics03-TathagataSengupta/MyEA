@@ -559,9 +559,12 @@ _FMS_EXCLUDED = {
     "alcove_checklist", "checklist_data", "alcove_milap_db", "alcovedb_2024", "curing",
     "customer_handover_process", "customer_handover_process_triveni", "crm_2025", "fms_test",
     "fmsgui_test", "fms_triveni_task", "fms_triveni_main", "fms_curve_task", "fms_curve_main",
-    "fms_curve_parallel", "new_material_creation_fms", "new_labour_creation_fms",
-    "labour_material_modification_merge_db1", "labour_material_modification_merge_db2",
+    "fms_curve_parallel",
 }
+# new_labour/material_creation_fms and labour_material_modification_merge_db1/2
+# were listed here but are live FMS Engine schemas the portal includes
+# (APP.py:29638 does not exclude them); dropping them hid e.g. Labour Creation
+# #190 from every lookup (11-Dec-2026).
 _FMS_DOER_COLS = ("actual_emp_code", "actual_emp_id", "emp_code", "employee_code",
                   "allocate_emp_code", "allocate_emp_id", "created_emp_id", "submit_emp_id")
 _FMS_POOL = {"fms_budget_new": "emp_code"}
