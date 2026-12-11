@@ -119,6 +119,13 @@ def finish_message(wa_key, **fields):
     conn().execute(f"UPDATE messages_log SET {cols} WHERE wa_key = ?", (*sets.values(), wa_key))
 
 
+def replies_since(phone, seconds):
+    """How many answers this number got recently (loop guard)."""
+    row = conn().execute("SELECT COUNT(*) n FROM messages_log WHERE phone = ? AND received_at >= ? "
+                         "AND outcome = 'replied'", (phone, time.time() - seconds)).fetchone()
+    return row["n"] if row else 0
+
+
 def recent_messages(limit=50):
     return [dict(r) for r in conn().execute(
         "SELECT * FROM messages_log ORDER BY received_at DESC LIMIT ?", (limit,))]

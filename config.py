@@ -112,6 +112,13 @@ VOICE_AFTER_TAG_MIN = int(_env("VOICE_AFTER_TAG_MIN", "5") or 0)
 REPLY_TO_UNKNOWN = _flag("REPLY_TO_UNKNOWN", "0")
 HISTORY_TURNS = int(_env("HISTORY_TURNS", "6"))   # prior exchanges kept per chat
 HISTORY_MAX_AGE_MIN = int(_env("HISTORY_MAX_AGE_MIN", "120"))
+# Loop guard: another bot (e.g. an HR assistant on someone's number, 9-Dec-2026)
+# can reply to our replies forever. Beyond LOOP_MAX_REPLIES answers to one
+# number within LOOP_WINDOW_MIN, the bot goes quiet for that number.
+LOOP_MAX_REPLIES = int(_env("LOOP_MAX_REPLIES", "12") or 0)
+LOOP_WINDOW_MIN = int(_env("LOOP_WINDOW_MIN", "10") or 10)
+# Numbers that are bots / auto-responders: never answered (digits, comma-separated).
+IGNORE_PHONES = {p.strip().lstrip("+") for p in _env("IGNORE_PHONES").split(",") if p.strip()}
 
 # ── Portal attachments (attachments.py): read-only S3 access per portal ────
 # HRMS and Alcove Chat are deliberately not in the default list (KYC / pay

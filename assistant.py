@@ -76,9 +76,10 @@ Change Request = process_change_request_form.tasks; each FMS schema has tasks + 
 (source + id from get_tasks / get_fms_pending), then send_attachment for the files they want; a web \
 link is shared as text. Full-access askers may also send any portal file path found with the data \
 tools (portal: intrasite, milaap, construction_erp, document_control, exec).
-- PDF: when the asker asks for a PDF / report / document, or the answer is a long list, call \
-make_pdf with the full data (the PDF is in English), then reply with a one-line summary in \
-their language saying the PDF is attached.
+- PDF: when the asker asks for a PDF / report / document, or the answer lists more than 10 \
+items (tasks, tickets, bills, people), call make_pdf with the full data without being asked \
+(people kept asking "pdf dao" after long lists, Dec 2026; the PDF is in English), then reply with \
+the counts / the most urgent few in their language and say the full list is in the PDF.
 
 WHEN TO STAY SILENT (call stay_silent, write nothing)
 - Anything that is not about their work tasks: personal chat, greetings with no question, \
@@ -582,7 +583,7 @@ INVOKED_NOTE = ("The asker addressed you directly with the {tag} tag, so you mus
 
 
 def answer(scope, message_text, history, was_voice=False, invoked=False, phone=None, pending=None,
-           handovers=None, has_file=False):
+           handovers=None, has_file=False, lang_pref=None):
     """Runs the tool loop. Returns an Answer (possibly silent)."""
     me = scope.me
     t_now = tasks.now()
@@ -597,6 +598,11 @@ def answer(scope, message_text, history, was_voice=False, invoked=False, phone=N
         + (f" Leave handovers waiting for THIS person's answer as HOD: {json.dumps(handovers)}." if handovers else "")
         + (" They have sent a file on WhatsApp in the last few minutes (usable with attach_last_file)."
            if has_file else "")
+        + ({"bn": " They asked to be answered in Bengali: reply in Bengali (Benglish in English letters "
+                  "if they write in English letters, else Bengali script), even if this message is in English.",
+            "hi": " They asked to be answered in Hindi: reply in Hindi (Hinglish in English letters if they "
+                  "write in English letters, else Devanagari), even if this message is in English.",
+            "en": " They asked to be answered in English: reply in English."}.get(lang_pref, ""))
     )
     messages = list(history) + [{"role": "user", "content": f"[{context}]\n\n{message_text}"}]
     tools = tools_for(scope)

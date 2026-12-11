@@ -8,7 +8,8 @@ set -eu
 SRC=${1:-"$HOME/Desktop/together-we-can"}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$HERE/vendor/intrasite" "$HERE/vendor/hrms"
-for f in fms_engine.py fms_common.py db_pool.py fms_task_sheet.py fms_menu_names.py; do
+for f in fms_engine.py fms_common.py db_pool.py fms_task_sheet.py fms_menu_names.py \
+         transfer_employee_tasks.py scaffolding_stages.py process_change_links.py; do
   cp "$SRC/New Intrasite V2/$f" "$HERE/vendor/intrasite/$f"
 done
 cp "$SRC/HRMS/core/policy.py" "$HERE/vendor/hrms/policy.py"

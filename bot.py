@@ -84,6 +84,8 @@ def handle_message(msg):
     wa_key = msg.get("waKey")
     if not phone or not wa_key:
         return
+    if phone in config.IGNORE_PHONES:
+        return                                   # known bots / auto-responders
     # Stale = the GATEWAY got it more than MAX_AGE_S ago (a replay, or catch-up
     # after the bot was down). Not the phone's send time: when the gateway's
     # WhatsApp session is reconnecting, messages reach it 20-70 min late
@@ -181,6 +183,22 @@ _WAIT_MSG = {
 }
 
 
+# "Bangla te bolo", "reply in Hindi", "English e bolo" ... (8-Dec-2026: an asker had to ask
+# for Bengali again). Remembered per number until they ask for another language.
+_LANG_ASK = [
+    ("bn", re.compile(r"\b(bangla|bengali|bangali)\s*(te|e|me|mein|in)?\s*(bolo|bolun|likho|lekho|bol|reply|answer|do|dao|din)\b|\b(in|reply in|answer in)\s+(bangla|bengali)\b|বাংলায়", re.I)),
+    ("hi", re.compile(r"\b(hindi)\s*(me|mein|te|e|in)?\s*(bolo|batao|likho|bol|reply|answer|do|dao)\b|\b(in|reply in|answer in)\s+hindi\b|हिंदी में", re.I)),
+    ("en", re.compile(r"\b(english)\s*(me|mein|te|e|in)?\s*(bolo|batao|likho|bol|reply|answer|do|dao)\b|\b(in|reply in|answer in)\s+english\b", re.I)),
+]
+
+
+def _asked_language(text):
+    for code, rx in _LANG_ASK:
+        if rx.search(text or ""):
+            return code
+    return None
+
+
 def _wait_lang(text):
     if re.search(r"[\u0980-\u09FF]", text or ""):
         return "bn"
@@ -240,6 +258,13 @@ def _answer(msg, wa_key, phone, kind, invoked):
         return
     store.finish_message(wa_key, emp_code=person["emp_code"])
 
+    # Loop guard: a bot answering our answers. Quiet for this number until the window passes.
+    if config.LOOP_MAX_REPLIES and \
+            store.replies_since(phone, config.LOOP_WINDOW_MIN * 60) >= config.LOOP_MAX_REPLIES:
+        store.finish_message(wa_key, outcome="silent",
+                             detail=f"loop guard: {config.LOOP_MAX_REPLIES}+ replies in {config.LOOP_WINDOW_MIN} min")
+        return
+
     # The question as text.
     if kind == "voice":
         if not config.OPENAI_API_KEY:
@@ -279,12 +304,16 @@ def _answer(msg, wa_key, phone, kind, invoked):
         return _say(to, wa_key, "Cancelled. Nothing was saved.", f"cancelled {pend['action']}")
 
     scope = tasks.scope_for(person, phone)
+    lang = _asked_language(text)
+    if lang:
+        store.put("lang:" + phone, lang)
     history = store.get_history(phone, config.HISTORY_TURNS, config.HISTORY_MAX_AGE_MIN)
     waiting = _waiting_notes(to, wa_key, text)
     try:
         ans = assistant.answer(scope, text, history, was_voice=(kind == "voice"), invoked=invoked,
                                phone=phone, pending=pend, handovers=actions.handovers_for(phone),
-                               has_file=bool(actions._media(phone)))
+                               has_file=bool(actions._media(phone)),
+                               lang_pref=store.get("lang:" + phone))
     except mcp_client.NotConnected:
         return _say(to, wa_key, NOT_CONNECTED_MSG, "MCP not connected")
     finally:
