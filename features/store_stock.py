@@ -1,9 +1,23 @@
 """
 Site store stock (read-only): "how much cement at Sangam store?".
 
-Sources, in the order they are tried:
+Owner, 11-Dec-2026: site store stock is kept in HighRise (the legacy ERP, SQL
+Server), and "HighRise, all access": every active employee may ask about
+store stock -- quantities, receipt / issue dates, open POs and indents.
+Prices / rates only for the bot's full-access list; vendor contact and bank
+details never.
 
-1. Construction ERP stores (workspace.alcoverealty.in /stores/stock,
+Sources, in order:
+
+1. HighRise (features/_highrise_stock.py, read through the MCP server's
+   highrise_query -- the only path to HighRise): item master (fuzzy match),
+   stock per store, last receipt / issue, open POs and indents, reorder
+   levels. The tables are named in _highrise_stock.HR_MAP once they have been
+   read (the VM was down on 11-Dec); until then the answer says HighRise is
+   not available rather than guessing.
+
+2. Construction ERP stores, second source and only when it holds stock for
+   the material (workspace.alcoverealty.in /stores/stock,
    Construction_ERP/modules/stores.py:136-192), schema construction_erp:
      items          the ERP material library (code, name, category, uom; schema :72-106)
      stock_ledger   every movement, signed; on-hand at a site = SUM(qty)
@@ -18,13 +32,11 @@ Sources, in the order they are tried:
      requisitions   ERP indents not yet ordered (DRAFT / PENDING_APPROVAL /
                     APPROVED / RFQ; schema :532-552)
      transfers      IN_TRANSIT to the site (schema :684-697)
-   Store = project: the ERP keeps one stock per project (site).
-   Access (same as the drawing register): the Stock page shows the projects the
-   person holds any ERP role on (stores.py:137-140 -> current_project_id ->
-   rbac.projects); see features/drawings.py for the role rules. Plus the bot's
-   full-access list.
+   Store = project. Its own access rule still applies (any ERP role on the
+   project, stores.py:137-140 -> rbac.projects; features/drawings.py), plus
+   the bot's full-access list.
 
-2. Always added, each under its own portal rule:
+3. Always added, each under its own portal rule:
    * Purchase FMS pipeline on Intrasite (features/purchase.py purchase_list:
      fms_purchase_26.tasks, PO no. and delivery dates; its "view all" /
      "involved" rule);
@@ -32,24 +44,25 @@ Sources, in the order they are tried:
      (features/scaffolding.py stock(): requisition_issue, visible to anyone
      signed in, scaffolding_stages.py:387).
 
-Not used: the HighRise ERP (legacy, SQL Server; MCP highrise_* tools, VM often
-off), the erp.alcoverealty.in:8080 API (key in source), Gate In/Out receipts
-(gate_in_out.gate_in_out: free-text materials, per-link / per-project rules in
-APP.py:19060-19077).
+Not used: the erp.alcoverealty.in:8080 API (key in source), Gate In/Out
+receipts (gate_in_out.gate_in_out: free-text materials, per-link / per-project
+rules in APP.py:19060-19077).
 """
 
 import difflib
 import re
 
 import tasks
+from features import _highrise_stock as hr
 from features.drawings import (ERP_DB, ERP_URL, ErpUnavailable, clean, erp_q, fmt, like_words,
                                resolve_projects, visible_project_ids)
 
 NAME = "store_stock"
-PROMPT = ("- Store stock: stock_check (material + optional project / store): quantity and unit per site store "
-          "from the Construction ERP, last receipt / issue, reorder level and zone, open POs / indents / "
-          "transfers coming in, plus the Purchase FMS pipeline and, for scaffolding items, the central "
-          "scaffolding stock. stock_low (project): items at or below their reorder level (RED / YELLOW).")
+PROMPT = ("- Store stock (open to every employee): stock_check (material + optional project / store): quantity "
+          "and unit per site store from HighRise (the ERP where store stock is kept), last receipt / issue, "
+          "reorder level, open POs / indents coming in, plus the Purchase FMS pipeline and, for scaffolding "
+          "items, the central scaffolding stock. stock_low (project): items at or below their reorder level. "
+          "Never quote rates unless the result includes them.")
 
 OPEN_REQ = ("DRAFT", "PENDING_APPROVAL", "APPROVED", "RFQ")
 
@@ -220,6 +233,16 @@ def _erp_stock(scope, material, project):
     return res
 
 
+def _erp_has_stock(res):
+    return any(isinstance(i.get("stores"), list) and any(s.get("on_hand") for s in i["stores"])
+               for i in (res or {}).get("items", []))
+
+
+def _hr_note(exc):
+    return {"available": False,
+            "note": f"HighRise (where site store stock is kept) is not available: {exc}. Try again later."}
+
+
 def stock_check(scope, args):
     material = (args.get("material") or "").strip()
     project = (args.get("project") or "").strip()
@@ -227,12 +250,15 @@ def stock_check(scope, args):
         raise tasks.ScopeError("Name the material.")
     out = {"as_of": tasks.now().strftime("%d %b %Y %H:%M")}
     try:
-        out["erp"] = _erp_stock(scope, material, project)
-    except ErpUnavailable:
-        out["erp"] = {"available": False,
-                      "note": "Construction ERP stock (construction_erp) is not readable on this bot's data "
-                              f"connection, so site store quantities can't be shown. ERP Stock page: "
-                              f"{ERP_URL}/stores/stock"}
+        out["highrise"] = hr.stock_for(material, project, bool(scope.all_access), fmt, _num)
+    except hr.HighRiseUnavailable as exc:
+        out["highrise"] = _hr_note(exc)
+    try:                                  # second source, only when it holds something
+        erp = _erp_stock(scope, material, project)
+        if _erp_has_stock(erp):
+            out["construction_erp"] = erp
+    except (ErpUnavailable, tasks.ScopeError):
+        pass
     out["purchase_fms"] = purchase_pipeline(scope, material, project)
     sc = scaffolding_stock(scope, material)
     if sc:
@@ -243,6 +269,31 @@ def stock_check(scope, args):
 # ── stock_low ──────────────────────────────────────────────────────────────
 def stock_low(scope, args):
     project = (args.get("project") or "").strip()
+    hr_out = None
+    try:
+        hr_out = hr.low_for(project, _num)
+    except hr.HighRiseUnavailable as exc:
+        hr_note = _hr_note(exc)
+    else:
+        hr_note = None
+    if hr_out and hr_out.get("levels"):
+        return {"source": "HighRise", "low": hr_out["items"][:60], "count": len(hr_out["items"]),
+                "with_reorder_level": hr_out["levels"],
+                "rule": "At or below the HighRise reorder level.",
+                **({"not_listed": len(hr_out["items"]) - 60} if len(hr_out["items"]) > 60 else {})}
+    try:
+        erp = _erp_low(scope, project)
+    except (ErpUnavailable, tasks.ScopeError):
+        erp = None
+    if erp and erp.get("low") is not None and (erp.get("low") or erp.get("green")):
+        return dict(erp, source="Construction ERP")
+    return {"note": "No reorder levels found"
+            + (" in HighRise" if hr_out is not None else "")
+            + (f" for '{clean(project)}'" if project else "") + ".",
+            **({"highrise": hr_note} if hr_note else {})}
+
+
+def _erp_low(scope, project):
     try:
         visible = visible_project_ids(scope)
         if visible is not None and not visible:
@@ -256,8 +307,7 @@ def stock_low(scope, args):
                     f"FROM {ERP_DB}.stock_buffers b JOIN {ERP_DB}.items i ON i.id = b.item_id "
                     f"WHERE b.is_view = 1 AND b.project_id IN ({pin})", limit=2000)
         if not buf:
-            return {"note": "No reorder levels (stock buffers) are set in the ERP for "
-                            + (", ".join(pnames.values()) if project else "the projects open to you") + "."}
+            return None
         iin = _ids({int(b["item_id"]) for b in buf})
         oh = {(int(r["project_id"]), int(r["item_id"])): float(r.get("q") or 0) for r in erp_q(
             f"SELECT project_id, item_id, SUM(qty) AS q FROM {ERP_DB}.stock_ledger WHERE is_view = 1 "
@@ -269,9 +319,7 @@ def stock_low(scope, args):
                        f"AND l.qty > l.received_qty GROUP BY po.project_id, l.item_id", limit=5000):
             oo[(int(r["project_id"]), int(r["item_id"]))] = float(r.get("q") or 0)
     except ErpUnavailable:
-        return {"available": False,
-                "note": "Reorder levels live in the Construction ERP (stock_buffers), which this bot's data "
-                        f"connection is not allowed to read yet. ERP Stock page: {ERP_URL}/stores/stock"}
+        return None
     low, green = [], 0
     for b in buf:
         k = (int(b["project_id"]), int(b["item_id"]))
@@ -301,9 +349,9 @@ def run(scope, phone, name, args, state):
 
 TOOLS = [
     {"name": "stock_check", "who": "all",
-     "description": "How much of a material is in the site stores: fuzzy match against the Construction ERP material "
-                    "library, quantity + unit per store (project), last receipt and issue dates, reorder level and "
-                    "zone, open POs (with due dates), open indents and transfers in transit; plus the Purchase FMS "
+     "description": "How much of a material is in the site stores: fuzzy match against the HighRise item master, "
+                    "quantity + unit per store, last receipt and issue dates, reorder level, open POs (with due "
+                    "dates) and open indents; the Construction ERP when it also holds stock; the Purchase FMS "
                     "pipeline for that material and, for scaffolding items, the central scaffolding stock. Use for "
                     "'how much cement at Sangam', 'TMT bar stock', 'what cement is coming'.",
      "input_schema": {"type": "object", "properties": {
@@ -311,8 +359,8 @@ TOOLS = [
          "project": {"type": "string", "description": "project / site store, e.g. Sangam"}},
          "required": ["material"], "additionalProperties": False}},
     {"name": "stock_low", "who": "all",
-     "description": "Materials at or below their reorder level (ERP stock buffers) for a project, RED first, with "
-                    "on hand, target, on order and quantity to order.",
+     "description": "Materials at or below their reorder level for a project / store: HighRise reorder levels, "
+                    "else the Construction ERP stock buffers (RED / YELLOW zones, quantity to order).",
      "input_schema": {"type": "object", "properties": {"project": {"type": "string"}},
                       "additionalProperties": False}},
 ]

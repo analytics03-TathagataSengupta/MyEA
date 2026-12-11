@@ -2,50 +2,85 @@ import unittest
 from unittest import mock
 
 import features
+import mcp_client
 import tasks
+from features import _highrise_stock as hr
 from features import purchase
 from features import store_stock as ss
 from tests.fake import FakeDB, new_state, patch_all, scope
 
-PROJECTS = [{"id": 1, "code": "SANGAM", "name": "New Kolkata Sangam"},
-            {"id": 2, "code": "TRIVENI", "name": "New Kolkata Triveni"}]
-ITEMS = [{"id": 7, "code": "CEM-OPC53", "name": "Cement OPC 53 grade", "category": "Cement", "uom": "BAG"},
-         {"id": 8, "code": "CEM-PPC", "name": "Cement PPC", "category": "Cement", "uom": "BAG"}]
+# A sample map in the documented shape (the real one is filled after discovery).
+SAMPLE_MAP = {
+    "db": "HighrisePurchase",
+    "items": {"table": "dbo.ItemMaster", "id": "ItemId", "name": "ItemName", "code": "ItemCode", "unit": "UOM"},
+    "stock": {"table": "dbo.StoreStock", "item": "ItemId", "store": "StoreName", "project": "ProjectName",
+              "qty": "ClosingQty"},
+    "receipts": {"table": "dbo.GRNDetail", "item": "ItemId", "store": "StoreName", "date": "GRNDate"},
+    "issues": {"table": "dbo.IssueDetail", "item": "ItemId", "store": "StoreName", "date": "IssueDate"},
+    "orders": {"table": "dbo.PODetail", "item": "ItemId", "store": "StoreName", "no": "PONo", "qty": "POQty",
+               "received": "RecdQty", "due": "DeliveryDate", "rate": "Rate", "where": "[POStatus] = N'Open'"},
+    "indents": {"table": "dbo.IndentDetail", "item": "ItemId", "store": "StoreName", "no": "IndentNo",
+                "qty": "IndentQty", "required_by": "RequiredDate"},
+    "reorder": {"table": "dbo.ReorderLevel", "item": "ItemId", "store": "StoreName", "level": "ReorderQty"},
+}
+
+HR_ROWS = {
+    "[dbo].[ItemMaster]": [{"id": 101, "name": "CEMENT OPC 53 GRADE", "code": "CEM001", "unit": "BAG"},
+                           {"id": 102, "name": "CEMENT PPC", "code": "CEM002", "unit": "BAG"}],
+    "[dbo].[StoreStock]": [{"item": 101, "store": "SANGAM STORE", "qty": 250.0},
+                           {"item": 102, "store": "SANGAM STORE", "qty": 40.0}],
+    "[dbo].[GRNDetail]": [{"item": 101, "store": "SANGAM STORE", "d": "2026-12-08T11:00:00"}],
+    "[dbo].[IssueDetail]": [{"item": 101, "store": "SANGAM STORE", "d": "2026-12-10T09:30:00"}],
+    "[dbo].[PODetail]": [{"item": 101, "store": "SANGAM STORE", "no": "PO/26/77", "qty": 500, "received": 100,
+                          "due": "2026-12-16", "rate": 365.5}],
+    "[dbo].[IndentDetail]": [{"item": 101, "store": "SANGAM STORE", "no": "IND-990", "qty": 300,
+                              "required_by": "2026-12-20"}],
+    "[dbo].[ReorderLevel]": [{"item": 101, "store": "SANGAM STORE", "lvl": 400},
+                             {"item": 102, "store": "SANGAM STORE", "lvl": 30}],
+}
 
 
-def _projects(sql):
-    low = sql.lower()
-    if "%triveni%" in low:
-        return PROJECTS[1:]
-    if "%sangam%" in low:
-        return PROJECTS[:1]
-    if "%nowhere%" in low:
-        return []
-    return PROJECTS
+class FakeHighRise:
+    def __init__(self, rows=None, down=False):
+        self.rows, self.down, self.sql = rows if rows is not None else HR_ROWS, down, []
+
+    def __call__(self, name, args):
+        assert name == "highrise_query", name
+        if self.down:
+            raise mcp_client.MCPError("Error executing tool highrise_query: The HighRise SQL Server (10.10.0.12) "
+                                      "is not reachable.")
+        self.sql.append(args["sql"])
+        assert args["database"] == "HighrisePurchase"
+        assert "LIMIT" not in args["sql"]
+        for table, rows in self.rows.items():
+            if f"FROM {table}" in args["sql"]:
+                return {"columns": list(rows[0]) if rows else [], "rows": [list(r.values()) for r in rows]}
+        return {"columns": [], "rows": []}
 
 
-def _db(roles=None, items=ITEMS, buffers=None):
+PROJECTS = [{"id": 1, "code": "SANGAM", "name": "New Kolkata Sangam"}]
+
+
+def _erp_db(ledger=None):
     return FakeDB({
-        "construction_erp.user_roles": roles or [],
-        "FROM construction_erp.projects": _projects,
-        "FROM construction_erp.items": items,
-        "FROM construction_erp.stock_buffers": buffers if buffers is not None else [
-            {"project_id": 1, "item_id": 7, "target_qty": 900, "code": "CEM-OPC53", "name": "Cement OPC 53 grade",
-             "uom": "BAG"},
-            {"project_id": 1, "item_id": 8, "target_qty": 30, "code": "CEM-PPC", "name": "Cement PPC", "uom": "BAG"}],
-        "FROM construction_erp.stock_ledger": [
-            {"project_id": 1, "item_id": 7, "q": "250.000", "last_in": "2026-12-08 11:00:00",
-             "last_issue": "2026-12-10 09:30:00"},
-            {"project_id": 1, "item_id": 8, "q": "40.000"}],
-        "FROM construction_erp.po_lines": lambda sql: (
-            [{"project_id": 1, "item_id": 7, "q": "500"}] if "GROUP BY" in sql else
-            [{"project_id": 1, "item_id": 7, "po_no": "PO/26/101", "open_qty": "500.000", "status": "ISSUED",
-              "promised_date": "2026-12-14", "vendor_eta": "2026-12-16"}]),
-        "FROM construction_erp.requisitions": [{"id": 55, "project_id": 1, "item_id": 7, "qty": "300",
-                                                "required_by": "2026-12-20", "status": "APPROVED"}],
+        "construction_erp.user_roles": [],
+        "FROM construction_erp.projects": PROJECTS,
+        "FROM construction_erp.items": [{"id": 7, "code": "CEM-OPC53", "name": "Cement OPC 53 grade",
+                                         "category": "Cement", "uom": "BAG"}],
+        "FROM construction_erp.stock_buffers": [{"project_id": 1, "item_id": 7, "target_qty": 900,
+                                                 "code": "CEM-OPC53", "name": "Cement OPC 53 grade", "uom": "BAG"}],
+        "FROM construction_erp.stock_ledger": ledger if ledger is not None else [],
+        "FROM construction_erp.po_lines": [],
+        "FROM construction_erp.requisitions": [],
         "FROM construction_erp.transfers": [],
         "material_stock_opening": [{"materials_name": "Cuplock Vertical 3m"}],
     })
+
+
+def _deny_erp():
+    def deny(sql):
+        raise RuntimeError("You do not have access to the database 'construction_erp'.")
+    return FakeDB({"construction_erp": deny, "material_stock_opening": []})
 
 
 def _nobody():
@@ -60,90 +95,129 @@ PIPE = {"visible": "all purchase tasks", "tasks": [
     "not_listed": 0}
 
 
-class StoreStockTests(unittest.TestCase):
-    def test_registered(self):
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.hr = FakeHighRise()
+        p1 = mock.patch.object(hr, "HR_MAP", SAMPLE_MAP)
+        p2 = mock.patch.object(mcp_client, "call_tool", self.hr)
+        p3 = mock.patch.object(purchase, "purchase_list", return_value=PIPE)
+        for p in (p1, p2, p3):
+            p.start()
+            self.addCleanup(p.stop)
+
+
+class HighRiseStockTests(Base):
+    def test_registered_for_everyone(self):
         self.assertIn("store_stock", [m.NAME for m in features.modules()])
-        with patch_all(_db()):
-            names = [t["name"] for t in features.tools_for(scope("AR000143"))]
+        with patch_all(_deny_erp()):
+            names = [t["name"] for t in features.tools_for(_nobody())]
         self.assertIn("stock_check", names)
         self.assertIn("stock_low", names)
 
-    def test_stock_check_quantities_and_whats_coming(self):
-        db = _db()
-        with patch_all(db), mock.patch.object(purchase, "purchase_list", return_value=PIPE) as pl:
-            out = ss.run(scope("AR000143"), "1", "stock_check", {"material": "cement opc", "project": "Sangam"},
-                         new_state())
-        pl.assert_called_once()
-        first = out["erp"]["items"][0]
-        self.assertEqual(first["code"], "CEM-OPC53")                 # best fuzzy match first
-        self.assertEqual(first["unit"], "BAG")
+    def test_cement_at_sangam_from_highrise(self):
+        with patch_all(_deny_erp()):
+            out = ss.run(_nobody(), "1", "stock_check", {"material": "cement opc", "project": "Sangam"}, new_state())
+        first = out["highrise"]["items"][0]
+        self.assertEqual((first["code"], first["unit"]), ("CEM001", "BAG"))       # best fuzzy match first
         store = first["stores"][0]
-        self.assertEqual((store["store"], store["on_hand"], store["zone"]), ("SANGAM", 250, "RED"))
+        self.assertEqual((store["store"], store["on_hand"]), ("SANGAM STORE", 250))
         self.assertEqual(store["last_receipt"], "08 Dec 2026")
         self.assertEqual(store["last_issue"], "10 Dec 2026")
-        self.assertEqual(store["open_pos"][0]["due"], "16 Dec 2026")  # later of promised and vendor ETA
-        self.assertEqual(store["open_indents"][0]["indent"], 55)
-        self.assertIn("project=1", out["erp"]["portal"])
+        self.assertTrue(store["below_reorder"])
+        po = first["open_pos"][0]
+        self.assertEqual((po["po_no"], po["pending_qty"], po["due"]), ("PO/26/77", 400, "16 Dec 2026"))
+        self.assertNotIn("rate", po)                                              # not full access
+        self.assertEqual(first["open_indents"][0]["indent_no"], "IND-990")
         self.assertEqual(out["purchase_fms"]["open_tasks"][0]["po_no"], "PO-9")
-        self.assertNotIn("with", out["purchase_fms"]["open_tasks"][0])
-        self.assertNotIn("scaffolding", out)
+        self.assertNotIn("construction_erp", out)                                 # unreadable: omitted
+        self.assertTrue(any("LIKE N'%Sangam%'" in q for q in self.hr.sql))
+
+    def test_rates_only_for_full_access(self):
+        with patch_all(_deny_erp()):
+            out = ss.run(scope("AR002251", all_access=True), "1", "stock_check", {"material": "cement opc"},
+                         new_state())
+        self.assertEqual(out["highrise"]["items"][0]["open_pos"][0]["rate"], 365.5)
+
+    def test_scrub_never_returns_contact_or_bank(self):
+        row = {"po_no": "1", "VendorMobile": "9", "BankAccountNo": "x", "Rate": 5, "qty": 1}
+        self.assertEqual(hr.scrub(row, False), {"po_no": "1", "qty": 1})
+        self.assertEqual(hr.scrub(row, True), {"po_no": "1", "Rate": 5, "qty": 1})
+
+    def test_user_text_is_a_literal_only(self):
+        with patch_all(_deny_erp()):
+            ss.run(_nobody(), "1", "stock_check", {"material": "cement'; DROP TABLE x --", "project": "a' OR 1=1"},
+                   new_state())
+        joined = " ".join(self.hr.sql)
+        self.assertNotIn("';", joined)
+        self.assertNotIn("1=1", joined)
+        self.assertNotIn("--", joined)
+        with self.assertRaises(ValueError):
+            hr.ident("dbo.Item]; DROP")
 
     def test_no_match(self):
-        with patch_all(_db(items=[])), mock.patch.object(purchase, "purchase_list",
-                                                         return_value={"tasks": [], "visible": "x"}):
-            out = ss.run(scope("AR000143"), "1", "stock_check", {"material": "unobtainium"}, new_state())
-        self.assertIn("no_match", out["erp"])
-        with patch_all(_db()):
+        self.hr.rows = {}
+        with patch_all(_deny_erp()):
+            out = ss.run(_nobody(), "1", "stock_check", {"material": "unobtainium"}, new_state())
             with self.assertRaises(tasks.ScopeError):
-                ss.run(scope("AR000143"), "1", "stock_check", {"material": "'"}, new_state())
-            with self.assertRaises(tasks.ScopeError):
-                ss.run(scope("AR000143"), "1", "stock_low", {"project": "nowhere"}, new_state())
+                ss.run(_nobody(), "1", "stock_check", {"material": "'"}, new_state())
+        self.assertIn("no_match", out["highrise"])
 
-    def test_access_refusals(self):
-        with patch_all(_db()), mock.patch.object(purchase, "purchase_list", return_value=PIPE):
+    def test_stock_low_from_highrise(self):
+        with patch_all(_deny_erp()):
+            out = ss.run(_nobody(), "1", "stock_low", {"project": "Sangam"}, new_state())
+        self.assertEqual(out["source"], "HighRise")
+        self.assertEqual(out["count"], 1)
+        self.assertEqual(out["low"][0]["material"], "CEMENT OPC 53 GRADE")
+        self.assertEqual((out["low"][0]["on_hand"], out["low"][0]["reorder_level"]), (250, 400))
+
+    def test_highrise_down(self):
+        self.hr.down = True
+        with patch_all(_deny_erp()):
+            out = ss.run(_nobody(), "1", "stock_check", {"material": "cement", "project": "Sangam"}, new_state())
+            low = ss.run(_nobody(), "1", "stock_low", {"project": "Sangam"}, new_state())
+        self.assertFalse(out["highrise"]["available"])
+        self.assertIn("down", out["highrise"]["note"])
+        self.assertEqual(out["purchase_fms"]["open_tasks"][0]["task_id"], 4001)   # the add-on still answers
+        self.assertIn("No reorder levels", low["note"])
+        self.assertFalse(low["highrise"]["available"])
+
+    def test_not_mapped_says_so_without_querying(self):
+        with mock.patch.object(hr, "HR_MAP", None), patch_all(_deny_erp()):
             out = ss.run(_nobody(), "1", "stock_check", {"material": "cement"}, new_state())
-            self.assertIn("refused", out["erp"])
-            self.assertIn("purchase_fms", out)                         # its own portal rule still applies
-            with self.assertRaises(tasks.ScopeError):
-                ss.run(_nobody(), "1", "stock_low", {}, new_state())
-        with patch_all(_db(roles=[{"role": "STORE", "project_id": 2}])), \
-                mock.patch.object(purchase, "purchase_list", return_value=PIPE):
-            with self.assertRaises(tasks.ScopeError):
-                ss.run(_nobody(), "1", "stock_check", {"material": "cement", "project": "Sangam"}, new_state())
-            with self.assertRaises(tasks.ScopeError):
-                ss.run(_nobody(), "1", "stock_low", {"project": "Sangam"}, new_state())
-
-    def test_stock_low(self):
-        with patch_all(_db()):
-            out = ss.run(scope("AR000143"), "1", "stock_low", {"project": "Sangam"}, new_state())
-            none = None
-        with patch_all(_db(buffers=[])):
-            none = ss.run(scope("AR000143"), "1", "stock_low", {"project": "Sangam"}, new_state())
-        self.assertEqual(out["red"], 1)
-        self.assertEqual(out["green"], 1)
-        self.assertEqual(out["low"][0]["to_order"], 150)            # 900 - 250 - 500
-        self.assertIn("No reorder levels", none["note"])
+        self.assertIn("not mapped", out["highrise"]["note"])
+        self.assertEqual(self.hr.sql, [])
 
     def test_scaffolding_material_adds_central_stock(self):
         from features import scaffolding
-        with patch_all(_db(items=[])), mock.patch.object(purchase, "purchase_list", return_value=PIPE), \
-                mock.patch.object(scaffolding, "stock", return_value={"stock": [
-                    {"material": "Cuplock Vertical 3m", "available": 120, "on_site": 30}], "note": "n"}):
+        self.hr.rows = {}
+        with patch_all(_erp_db()), mock.patch.object(scaffolding, "stock", return_value={"stock": [
+                {"material": "Cuplock Vertical 3m", "available": 120, "on_site": 30}], "note": "n"}):
             out = ss.run(scope("AR000143"), "1", "stock_check", {"material": "cuplock"}, new_state())
         self.assertEqual(out["scaffolding"]["stock"][0]["available"], 120)
 
-    def test_erp_not_readable_falls_back(self):
-        def deny(sql):
-            raise RuntimeError("Error executing tool run_query: You do not have access to the database "
-                               "'construction_erp'.")
-        db = FakeDB({"construction_erp": deny, "material_stock_opening": []})
-        with patch_all(db), mock.patch.object(purchase, "purchase_list", return_value=PIPE):
-            out = ss.run(scope("AR000143"), "1", "stock_check", {"material": "cement", "project": "Sangam"},
+
+class ConstructionErpSecondSourceTests(Base):
+    def test_erp_added_only_when_it_holds_stock(self):
+        with patch_all(_erp_db(ledger=[{"project_id": 1, "item_id": 7, "q": "12", "last_in": "2026-12-01"}])):
+            out = ss.run(scope("AR000143"), "1", "stock_check", {"material": "cement opc", "project": "Sangam"},
                          new_state())
-            low = ss.run(scope("AR000143"), "1", "stock_low", {"project": "Sangam"}, new_state())
-        self.assertFalse(out["erp"]["available"])
-        self.assertEqual(out["purchase_fms"]["open_tasks"][0]["task_id"], 4001)
-        self.assertFalse(low["available"])
+        self.assertEqual(out["construction_erp"]["items"][0]["stores"][0]["on_hand"], 12)
+        with patch_all(_erp_db()):
+            out = ss.run(scope("AR000143"), "1", "stock_check", {"material": "cement opc"}, new_state())
+        self.assertNotIn("construction_erp", out)
+
+    def test_erp_keeps_its_own_role_rule(self):
+        with patch_all(_erp_db(ledger=[{"project_id": 1, "item_id": 7, "q": "12"}])):
+            out = ss.run(_nobody(), "1", "stock_check", {"material": "cement opc"}, new_state())
+        self.assertNotIn("construction_erp", out)        # no ERP role: the ERP part is left out
+        self.assertIn("items", out["highrise"])           # HighRise: all access
+
+    def test_stock_low_falls_back_to_erp_buffers(self):
+        self.hr.rows = {k: v for k, v in HR_ROWS.items() if k != "[dbo].[ReorderLevel]"}
+        with patch_all(_erp_db(ledger=[{"project_id": 1, "item_id": 7, "q": "250"}])):
+            out = ss.run(scope("AR000143"), "1", "stock_low", {"project": "Sangam"}, new_state())
+        self.assertEqual(out["source"], "Construction ERP")
+        self.assertEqual(out["low"][0]["zone"], "RED")
 
 
 if __name__ == "__main__":
