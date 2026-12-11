@@ -418,7 +418,9 @@ def _delegation(codes, a, b, open_carry):
     # the period, so "what is pending" shows carried-over work.
     window = f"{_DELEG_PLAN} BETWEEN '{a:%Y-%m-%d} 00:00:00' AND '{b:%Y-%m-%d} 23:59:59'"
     if open_carry:
-        window = (f"({window} OR (d.status <> 'Complete' AND {_DELEG_PLAN} < '{a:%Y-%m-%d} 00:00:00' "
+        # Carried over: only rows still open on the portal (Pending / Revision,
+        # APP.py:15984). A 'Shifted' row is retired: its work moved to a new row.
+        window = (f"({window} OR (d.status IN ('Pending','Revision') AND {_DELEG_PLAN} < '{a:%Y-%m-%d} 00:00:00' "
                   f"AND {_DELEG_PLAN} >= '{EM_START:%Y-%m-%d} 00:00:00'))")
     rows = _q(f"""
         SELECT d.task_id, UPPER(TRIM(d.emp_code)) AS emp, d.task_name, d.status,
@@ -440,7 +442,10 @@ def _delegation(codes, a, b, open_carry):
         out.append({"source": "Delegation", "id": r.get("task_id"), "emp": r.get("emp"),
                     "task": r.get("task_name"), "status": st, "planned": _d(r.get("planned")),
                     "actual": actual if done else None, "done": done, "late": bool(late),
-                    "revised": revised})
+                    "revised": revised,
+                    # Retired by a cross-week shift (APP.py:4451): not done for its own
+                    # week (EM), but no longer open work - its new row carries it.
+                    "shifted": st.lower().startswith("shifted")})
     return out
 
 
@@ -504,13 +509,16 @@ def get_tasks(scope, who="me", period="today", status="all", source="all",
     for t in tasks:
         if t["done"]:
             t["state"] = "delayed" if t["late"] else "on_time"
+        elif t.get("shifted"):
+            t["state"] = "shifted"            # moved to a new row: not pending work
         elif t["planned"] and t["planned"] < t_now:
             t["state"] = "overdue"
         else:
             t["state"] = "upcoming"
 
     def keep(t):
-        return {"all": True, "pending": not t["done"], "overdue": t["state"] == "overdue",
+        return {"all": True, "pending": not t["done"] and t["state"] != "shifted",
+                "overdue": t["state"] == "overdue",
                 "upcoming": t["state"] == "upcoming", "done": t["done"],
                 "delayed": t["state"] == "delayed", "on_time": t["state"] == "on_time"}.get(status, True)
 
@@ -518,7 +526,8 @@ def get_tasks(scope, who="me", period="today", status="all", source="all",
     summary = {}
     for t in tasks:
         s = summary.setdefault(t["emp"], {"name": names.get(t["emp"], t["emp"]), "total": 0, "done": 0,
-                                          "on_time": 0, "delayed": 0, "overdue": 0, "upcoming": 0})
+                                          "on_time": 0, "delayed": 0, "overdue": 0, "upcoming": 0,
+                                          "shifted": 0})
         s["total"] += 1
         s["done"] += t["done"]
         s[t["state"]] += 1

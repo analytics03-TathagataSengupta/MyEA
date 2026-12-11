@@ -335,7 +335,9 @@ def _fetch_delegations():
         SELECT d.task_id, UPPER(TRIM(d.emp_code)) AS doer_code, d.task_name, d.created_at, {plan} AS planned
           FROM alcovedb_2024.delegation_tasks d
           JOIN (SELECT MAX(id) AS mid FROM alcovedb_2024.delegation_tasks GROUP BY task_id) L ON L.mid = d.id
-         WHERE d.status NOT IN ('Complete', 'Cancel') AND {plan} >= '{tasks.EM_START:%Y-%m-%d}'""", limit=8000)
+         WHERE d.status IN ('Pending', 'Revision') AND {plan} >= '{tasks.EM_START:%Y-%m-%d}'""", limit=8000)
+    # Open = Pending / Revision as on the portal's pending list (APP.py:15984);
+    # 'Shifted' rows are retired by a cross-week shift (APP.py:4451).
     return [{"source_db": "delegation", "task_id": r.get("task_id"), "task_name": r.get("task_name"),
              "current_stage": "", "planned_end_time": r.get("planned"), "created_at": r.get("created_at"),
              "fms_name": "Delegation", "doer_code": r.get("doer_code")} for r in rows]
