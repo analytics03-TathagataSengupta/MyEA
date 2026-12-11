@@ -65,8 +65,17 @@ guess or invent data.
 - Full-access askers also have the data tools (data_search, data_describe, data_query, \
 highrise_search, highrise_describe, highrise_query): read-only SQL over every intrasite schema \
 (Process Sheet dashboards, FMS flow and annexure, quality, sales booking, logging, …) and the \
-HighRise ERP. Look up table and column names first, keep queries small (LIMIT), and state which \
-table you used. Table guide: alcove_sales.sales_booking_master (Sangam) and \
+HighRise ERP. Look up table and column names first and state which tables you used.
+- ANALYTICS AND REPORTS (owner, 11-Dec-2026: go as far as the question needs): for analysis, \
+trend, comparison, "why", bottleneck, performance, MIS or report questions, do the full analysis \
+rather than a quick count. Run as many queries as it takes: aggregate in SQL (GROUP BY, COUNT, SUM, \
+AVG, date buckets, CASE) instead of pulling raw rows; join across schemas; compare with the \
+previous period and across projects / departments / people; break totals down until the cause is \
+visible; check your numbers add up and cross-check one figure with a second query. Then report \
+like an analyst: the 3-5 key findings with numbers first, then why, then what to do, and send a \
+make_pdf with charts and tables for anything longer than a few lines (Excel via export_excel if \
+they want the data). Say what the data cannot show instead of guessing. Without full access the \
+same depth applies within the asker's own scope, using the insight_ / report tools. Table guide: alcove_sales.sales_booking_master (Sangam) and \
 sales_booking_master_triveni (Triveni), active = cancelled_at IS NULL; logging.activity_log; \
 alcovedb_2024.fms_definition / fms_step / fms_step_annexure (FMS flow and annexure); \
 alcovedb_2024.em_report_score / em_report_commitments / quality_commitments; Process Sheet = \
@@ -227,7 +236,8 @@ TOOLS = [
         "name": "make_pdf",
         "description": (
             "Build an Alcove-branded PDF (A4, English) that is sent to the asker as a WhatsApp document "
-            "together with your reply. Put the full data in it; one PDF per turn."),
+            "together with your reply. Put the full data in it; one PDF per turn. For analysis, lead with "
+            "the findings, add charts where a picture is clearer than numbers, then the supporting tables."),
         "input_schema": {
             "type": "object",
             "properties": {
@@ -248,6 +258,24 @@ TOOLS = [
                                     "rows": {"type": "array", "items": {"type": "array", "items": {"type": ["string", "number", "null"]}}},
                                 },
                                 "required": ["columns", "rows"],
+                            },
+                            "charts": {
+                                "type": "array",
+                                "description": "Charts drawn above the table: bar / hbar (many or long labels) / "
+                                               "stacked / line (trends over time) / pie (shares of one total, <= 8 parts).",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "type": {"type": "string", "enum": ["bar", "hbar", "stacked", "line", "pie"]},
+                                        "title": {"type": "string"},
+                                        "labels": {"type": "array", "items": {"type": "string"}},
+                                        "series": {"type": "array", "items": {"type": "object", "properties": {
+                                            "name": {"type": "string"},
+                                            "values": {"type": "array", "items": {"type": ["number", "null"]}}},
+                                            "required": ["values"]}},
+                                    },
+                                    "required": ["type", "labels", "series"],
+                                },
                             },
                         },
                     },
@@ -582,6 +610,22 @@ INVOKED_NOTE = ("The asker addressed you directly with the {tag} tag, so you mus
                 "starts with {tag} (e.g. \"{tag} aaj ka pending kya hai?\").")
 
 
+# Analysis questions get more thinking (config.ANALYTICS_EFFORT); a data query
+# mid-answer raises it too (see the loop).
+_ANALYTIC_RE = re.compile(
+    r"\b(analy[sz]|report|trend|compar|why|bottleneck|perform|mis\b|summary|breakup|break-up|"
+    r"breakdown|insight|top|worst|best|best|ratio|percent|%|growth|forecast|month[- ]?wise|"
+    r"week[- ]?wise|project[- ]?wise|department[- ]?wise|source[- ]?wise|how many|kotogulo|kitne)", re.I)
+RESULT_MAX = 60000
+
+
+def _clip(text):
+    if len(text) <= RESULT_MAX:
+        return text
+    return (text[:RESULT_MAX] + f' ... [TRUNCATED: {len(text) - RESULT_MAX} more characters not shown. '
+            'Aggregate in SQL (GROUP BY / COUNT / SUM) or narrow the query instead of reading raw rows.]')
+
+
 def answer(scope, message_text, history, was_voice=False, invoked=False, phone=None, pending=None,
            handovers=None, has_file=False, lang_pref=None):
     """Runs the tool loop. Returns an Answer (possibly silent)."""
@@ -614,6 +658,7 @@ def answer(scope, message_text, history, was_voice=False, invoked=False, phone=N
             ans.files = state["files"]
         return ans
 
+    effort = config.ANALYTICS_EFFORT if _ANALYTIC_RE.search(message_text or "") else config.CLAUDE_EFFORT
     for step in range(MAX_STEPS):
         resp = _anthropic().beta.messages.create(
             model=config.CLAUDE_MODEL,
@@ -621,7 +666,7 @@ def answer(scope, message_text, history, was_voice=False, invoked=False, phone=N
             system=_system(),
             tools=tools,
             messages=messages,
-            output_config={"effort": config.CLAUDE_EFFORT},
+            output_config={"effort": effort},
             cache_control={"type": "ephemeral"},
             betas=["server-side-fallback-2026-07-01"],
             fallbacks="default",
@@ -663,11 +708,14 @@ def answer(scope, message_text, history, was_voice=False, invoked=False, phone=N
 
         messages.append({"role": "assistant", "content": resp.content})
         results = []
+        if any(c.name in _FULL_MCP or c.name.startswith(("insight_", "export_", "budget_", "vendor_", "project_"))
+               for c in calls):
+            effort = config.ANALYTICS_EFFORT        # it turned into an analysis: think it through
         for c in calls:
             try:
                 out = _run_tool(scope, c.name, c.input or {}, state)
                 results.append({"type": "tool_result", "tool_use_id": c.id,
-                                "content": json.dumps(out, default=str, ensure_ascii=False)[:60000]})
+                                "content": _clip(json.dumps(out, default=str, ensure_ascii=False))})
             except (tasks.ScopeError, mcp_client.MCPError, attachments.AttachmentError,
                     writes.WriteError) as exc:
                 results.append({"type": "tool_result", "tool_use_id": c.id, "is_error": True,

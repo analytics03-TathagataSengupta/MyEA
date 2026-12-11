@@ -84,6 +84,7 @@ CONFIRM_TTL_MIN = int(_env("CONFIRM_TTL_MIN", "30") or 30)
 ANTHROPIC_API_KEY = _env("ANTHROPIC_API_KEY")
 CLAUDE_MODEL = _env("CLAUDE_MODEL", "claude-opus-5-5")
 CLAUDE_EFFORT = _env("CLAUDE_EFFORT", "low")     # chat: fast replies
+ANALYTICS_EFFORT = _env("ANALYTICS_EFFORT", "high")  # analysis / report questions: think it through
 
 # ── OpenAI (voice notes only: speech-to-text and the spoken reply) ────────
 OPENAI_API_KEY = _env("OPENAI_API_KEY")

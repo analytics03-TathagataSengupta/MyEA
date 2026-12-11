@@ -23,6 +23,12 @@ from reportlab.platypus import (KeepTogether, LongTable, Paragraph, SimpleDocTem
                                 TableStyle)
 from xml.sax.saxutils import escape
 
+from reportlab.graphics.charts.barcharts import HorizontalBarChart, VerticalBarChart
+from reportlab.graphics.charts.legends import Legend
+from reportlab.graphics.charts.linecharts import HorizontalLineChart
+from reportlab.graphics.charts.piecharts import Pie
+from reportlab.graphics.shapes import Drawing, String
+
 NAVY = colors.HexColor("#13294b")
 GOLD = colors.HexColor("#c9a227")
 TEAL = colors.HexColor("#1f8a8a")
@@ -61,8 +67,95 @@ def _para(text, style):
     return Paragraph(escape(str(text if text is not None else "")).replace("\n", "<br/>"), style)
 
 
+# Series colours: navy, teal, gold, then muted tones (brand first).
+PALETTE = [colors.HexColor(c) for c in ("#13294b", "#1f8a8a", "#c9a227", "#7a8aa6", "#b5543c",
+                                        "#5b9b5b", "#8e6bb0", "#d08a2e")]
+MAX_POINTS = 40
+
+
+def _num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def chart(spec, width, reg="Helvetica"):
+    """A reportlab Drawing for {"type": bar|hbar|line|pie|stacked, "title",
+    "labels": [...], "series": [{"name", "values": [...]}]}. None if empty."""
+    kind = (spec.get("type") or "bar").lower()
+    labels = [str(x)[:28] for x in (spec.get("labels") or [])][:MAX_POINTS]
+    series = [s for s in (spec.get("series") or []) if s.get("values")][:len(PALETTE)]
+    if not labels or not series:
+        return None
+    data = [[_num(v) for v in (s.get("values") or [])[:len(labels)]] +
+            [0.0] * max(0, len(labels) - len(s.get("values") or [])) for s in series]
+    if kind == "hbar":                  # reportlab draws the first category at the bottom
+        labels, data = labels[::-1], [r[::-1] for r in data]
+    h = 200 if kind != "hbar" else max(160, 16 * len(labels) + 50)
+    d = Drawing(width, h + 24)
+    if spec.get("title"):
+        d.add(String(0, h + 10, str(spec["title"])[:90], fontName=reg, fontSize=10, fillColor=NAVY))
+    names = [str(s.get("name") or f"Series {i + 1}")[:30] for i, s in enumerate(series)]
+    if kind == "pie":
+        pc = Pie()
+        size = min(h - 20, width * 0.45)
+        pc.x, pc.y, pc.width, pc.height = 10, 10, size, size
+        pc.data = data[0]
+        pc.labels = None
+        pc.slices.strokeColor = colors.white
+        for i in range(len(labels)):
+            pc.slices[i].fillColor = PALETTE[i % len(PALETTE)]
+        d.add(pc)
+        lg = Legend()
+        lg.x, lg.y = size + 40, h - 20
+        lg.fontName, lg.fontSize = reg, 7.5
+        total = sum(data[0]) or 1
+        lg.colorNamePairs = [(PALETTE[i % len(PALETTE)], f"{labels[i]}  {data[0][i]:g} ({100 * data[0][i] / total:.0f}%)")
+                             for i in range(len(labels))]
+        d.add(lg)
+        return d
+    if kind == "line":
+        c = HorizontalLineChart()
+    elif kind == "hbar":
+        c = HorizontalBarChart()
+    else:
+        c = VerticalBarChart()
+        if kind == "stacked":
+            c.categoryAxis.style = "stacked"
+    left = 120 if kind == "hbar" else 40
+    c.x, c.y = left, 40 if kind != "hbar" else 20
+    c.width = width - left - (110 if len(series) > 1 else 15)
+    c.height = h - (60 if kind != "hbar" else 30)
+    c.data = data
+    c.categoryAxis.categoryNames = labels
+    c.categoryAxis.labels.fontName = c.valueAxis.labels.fontName = reg
+    c.categoryAxis.labels.fontSize = c.valueAxis.labels.fontSize = 7
+    if kind not in ("hbar",):
+        c.categoryAxis.labels.angle = 30 if len(labels) > 6 else 0
+        c.categoryAxis.labels.boxAnchor = "ne" if len(labels) > 6 else "n"
+    c.valueAxis.valueMin = min(0, min(min(r) for r in data))
+    c.valueAxis.gridStrokeColor = colors.HexColor("#d5dae3")
+    c.valueAxis.visibleGrid = True
+    for i in range(len(series)):
+        if kind == "line":
+            c.lines[i].strokeColor = PALETTE[i]
+            c.lines[i].strokeWidth = 1.8
+        else:
+            c.bars[i].fillColor = PALETTE[i]
+            c.bars[i].strokeColor = None
+    d.add(c)
+    if len(series) > 1:
+        lg = Legend()
+        lg.x, lg.y = width - 100, h - 10
+        lg.fontName, lg.fontSize = reg, 7.5
+        lg.colorNamePairs = [(PALETTE[i], names[i]) for i in range(len(series))]
+        d.add(lg)
+    return d
+
+
 def build(title, subtitle="", sections=None, prepared_for=""):
-    """PDF bytes. sections: [{"heading", "text", "table": {"columns", "rows"}}]."""
+    """PDF bytes. sections: [{"heading", "text", "chart"/"charts": [chart spec], "table": {"columns", "rows"}}]."""
     st = _styles()
     sections = sections or []
     wide = any(len((s.get("table") or {}).get("columns") or []) > 7 for s in sections)
@@ -85,6 +178,13 @@ def build(title, subtitle="", sections=None, prepared_for=""):
             block.append(_para(sec["heading"], st["h"]))
         if sec.get("text"):
             block += [_para(sec["text"], st["p"]), Spacer(1, 5)]
+        for spec in (sec.get("charts") or ([sec["chart"]] if sec.get("chart") else [])):
+            try:
+                dr = chart(spec, width, _fonts()[0])
+            except Exception:  # noqa: BLE001 - a bad chart must not lose the report
+                dr = None
+            if dr is not None:
+                block += [dr, Spacer(1, 8)]
         table = sec.get("table") or {}
         cols = [str(c) for c in (table.get("columns") or [])]
         rows = table.get("rows") or []
