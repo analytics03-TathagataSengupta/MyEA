@@ -122,6 +122,15 @@ class NudgeReplyTest(unittest.TestCase):
             with self.assertRaises(tasks.ScopeError):
                 m.nudge_done(ME, PHONE, numbers=[3])
 
+    def test_more_than_50_staged_in_batches(self):
+        rows = [{"id": i, "emp": "AR000143", "task_name": "x", "actual_date": None} for i in range(1, 62)]
+        with patch_all(FakeDB({"checklist_data": rows})) as sent, \
+                mock.patch.object(actions, "prepare_checklist_done", lambda s, p, ids: {"staged": ids}):
+            self._store(sent, [str(i) for i in range(1, 62)])
+            out = m.nudge_done(ME, PHONE, all_=True)
+        self.assertEqual(len(out["staged"]), 50)
+        self.assertIn("11 more", out["not_included"])
+
     def test_not_mine_skipped(self):
         db = FakeDB({"checklist_data": [{"id": 11, "emp": "AR000999", "task_name": "x", "actual_date": None}]})
         with patch_all(db) as sent:

@@ -192,6 +192,19 @@ _LANG_ASK = [
 ]
 
 
+def _keep_last_pdf(phone, data, fname):
+    """The last PDF sent to a number, kept next to the store for 'forward this
+    to X' (features/forward.py reads it back)."""
+    try:
+        d = config.DB_PATH.parent / "last_pdf"
+        d.mkdir(parents=True, exist_ok=True)
+        name = re.sub(r"[^0-9]", "", phone)[-12:] + ".pdf"
+        (d / name).write_bytes(data)
+        store.put("last_pdf." + phone, {"path": "last_pdf/" + name, "name": fname, "at": time.time()})
+    except Exception:  # noqa: BLE001 - forwarding is a nicety; the reply already went
+        log.warning("could not keep the last PDF", exc_info=True)
+
+
 def is_owner(person, phone):
     codes = {person.get("emp_code", "")} | set(person.get("aliases") or [])
     return bool({c.upper() for c in codes if c} & config.OWNER_CODES) or \
@@ -341,6 +354,7 @@ def _answer(msg, wa_key, phone, kind, invoked):
         try:
             whatsapp.send_document(to, data, fname, f"ea-pdf-{wa_key}")
             detail += f", PDF {fname} sent"
+            _keep_last_pdf(phone, data, fname)
         except Exception as exc:  # noqa: BLE001 - the text answer already went
             log.warning("PDF send failed: %s", exc)
             detail += f", PDF failed: {str(exc)[:120]}"

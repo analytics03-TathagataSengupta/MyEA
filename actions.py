@@ -86,7 +86,7 @@ def clear(phone):
 # ── people ──────────────────────────────────────────────────────────────────
 _NAME_SAFE = re.compile(r"[^A-Za-z .]")
 _EMP_COLS = ("e.Emp_Code, e.Person_Accountable AS name, e.Designation, e.Department, e.Company, "
-             "e.Location, e.Email_ID_Official AS email, e.Contact_number AS phone, "
+             "e.Location, e.Email_ID_Official AS email, e.Mobile_Official AS phone, "
              "alcovedb_2024.emp_name(e.HOD_ID) AS hod, "
              "alcovedb_2024.emp_name(e.Reporting_Manager_ID) AS reporting_manager, "
              "alcovedb_2024.emp_name(e.Reporting_DOER_id) AS reporting_director")
@@ -140,7 +140,7 @@ def employee(code):
     rows = tasks._q(
         "SELECT Emp_Code, Person_Accountable AS name, Designation, Department, HOD_ID, "
         "Reporting_DOER_id, Reporting_Manager_ID, STATUS, "
-        "COALESCE(NULLIF(TRIM(Whatsapp),''), Contact_number) AS wa "
+        "COALESCE(NULLIF(TRIM(Mobile_Official),''), NULLIF(TRIM(Whatsapp),''), Contact_number) AS wa "
         f"FROM alcovedb_2024.Employee_Master WHERE Emp_Code = '{tasks._code(code)}' "
         "AND UPPER(TRIM(COALESCE(STATUS,''))) <> 'INACTIVE'", limit=1)
     if not rows:

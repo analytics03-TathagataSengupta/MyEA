@@ -77,16 +77,16 @@ def _last_answer(phone):
 def _last_pdf(phone):
     """{'path', 'name'} of the PDF last sent to this number, or None.
     NEEDS a shared change: bot.py should, after sending ans.pdf, write the
-    bytes to state/last_pdf/<phone>.pdf and store.put('last_pdf.<phone>',
+    bytes to <DB dir>/last_pdf/<phone>.pdf and store.put('last_pdf.<phone>',
     {'path', 'name', 'at'}). Until then this always returns None."""
     import config
     import store
     p = store.get("last_pdf." + phone)
     if not p or time.time() - float(p.get("at") or 0) > PDF_MAX_AGE_S:
         return None
-    base = (config.BASE_DIR / "state").resolve()
+    base = config.DB_PATH.parent.resolve()          # where bot._keep_last_pdf writes
     try:
-        path = (config.BASE_DIR / "state" / str(p.get("path") or "")).resolve()
+        path = (base / str(p.get("path") or "")).resolve()
     except (OSError, ValueError):
         return None
     if base not in path.parents or not path.is_file():
@@ -170,8 +170,8 @@ def _send(params, actor, phone):
     note = ""
     pdf = params.get("pdf")
     if pdf:
-        path = (config.BASE_DIR / "state" / pdf["path"]).resolve()
-        if (config.BASE_DIR / "state").resolve() in path.parents and path.is_file():
+        path = (config.DB_PATH.parent / pdf["path"]).resolve()
+        if (config.DB_PATH.parent).resolve() in path.parents and path.is_file():
             try:
                 whatsapp.send_document(wa, path.read_bytes(), pdf["name"], key + "-pdf")
             except Exception as exc:  # noqa: BLE001 - the text already went

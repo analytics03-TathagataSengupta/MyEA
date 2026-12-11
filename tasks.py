@@ -129,7 +129,7 @@ def identify(phone):
         return None
     rows = _q(f"SELECT {_EMP_COLS} FROM alcovedb_2024.Employee_Master "
               f"WHERE UPPER(TRIM(COALESCE(STATUS,''))) <> 'INACTIVE' "
-              f"AND (Whatsapp LIKE '%{ten}%' OR Contact_number LIKE '%{ten}%')", limit=10)
+              f"AND (Whatsapp LIKE '%{ten}%' OR Contact_number LIKE '%{ten}%' OR Mobile_Official LIKE '%{ten}%')", limit=10)
     people = {}
     for r in rows:
         try:

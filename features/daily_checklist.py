@@ -116,7 +116,11 @@ def nudge_done(scope, phone, all_=False, numbers=None):
             ok.append(i)
     if not ok:
         return {"nothing_to_mark": True, "skipped": skipped}
-    out = actions.prepare_checklist_done(scope, phone, ok)
+    rest = ok[50:]                         # actions.prepare_checklist_done takes at most 50
+    out = actions.prepare_checklist_done(scope, phone, ok[:50])
+    if rest:
+        out["not_included"] = (f"{len(rest)} more item(s) are not in this batch (50 at a time); after YES, "
+                               "the asker can say DONE ALL again for the rest.")
     if skipped:
         out["skipped"] = skipped
     return out

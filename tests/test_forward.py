@@ -81,14 +81,14 @@ class ForwardTest(unittest.TestCase):
             base = Path(d)
             (base / "state" / "last_pdf").mkdir(parents=True)
             (base / "state" / "last_pdf" / "x.pdf").write_bytes(b"%PDF-1.4")
-            with mock.patch.object(config, "BASE_DIR", base), patch_all(FakeDB(DEST)) as sent:
+            with mock.patch.object(config, "DB_PATH", base / "state" / "assistant.db"), patch_all(FakeDB(DEST)) as sent:
                 sent["store"]["last_pdf." + PHONE] = {"path": "last_pdf/x.pdf", "name": "Tasks.pdf", "at": time.time()}
                 m.prepare(ME, PHONE, "Yashaswi", "last_answer", include_pdf=True)
                 self.assertIn("• PDF: Tasks.pdf", sent["store"]["pending." + PHONE]["summary"])
                 actions.execute(PHONE)
             self.assertEqual(sent["docs"], [("919830099999", "Tasks.pdf")])
             # a path outside state/ is never used
-            with mock.patch.object(config, "BASE_DIR", base), patch_all(FakeDB(DEST)) as sent:
+            with mock.patch.object(config, "DB_PATH", base / "state" / "assistant.db"), patch_all(FakeDB(DEST)) as sent:
                 sent["store"]["last_pdf." + PHONE] = {"path": "../../etc/passwd", "name": "p", "at": time.time()}
                 self.assertIsNone(m._last_pdf(PHONE))
 
