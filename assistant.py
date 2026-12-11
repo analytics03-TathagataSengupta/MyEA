@@ -27,6 +27,7 @@ import anthropic
 import actions
 import attachments
 import config
+import features
 import guide
 import mcp_client
 import pdf_report
@@ -423,13 +424,26 @@ _FULL_MCP = {"data_search": "search_objects", "data_describe": "describe_table",
 _TOOL_ORDER = [t["name"] for t in TOOLS]
 
 
+_SYSTEM_FULL = None
+
+
+def _system():
+    """SYSTEM plus each feature plug-in's prompt lines (built once)."""
+    global _SYSTEM_FULL
+    if _SYSTEM_FULL is None:
+        extra = features.prompt()
+        _SYSTEM_FULL = SYSTEM + ("\n\nMORE PORTAL AREAS (feature tools; same rules: read freely within "
+                                 "access, change only after a YES)\n" + extra if extra else "")
+    return _SYSTEM_FULL
+
+
 def tools_for(scope):
-    if not scope.all_access:
-        i = _TOOL_ORDER.index("make_pdf")
-        return TOOLS[:i] + ACTION_TOOLS + TOOLS[i:]
     # Data tools before reply/stay_silent so the tool list stays a stable prefix for caching.
     i = _TOOL_ORDER.index("make_pdf")
-    return TOOLS[:i] + ACTION_TOOLS + CANCEL_TOOLS + FULL_TOOLS + TOOLS[i:]
+    extra = features.tools_for(scope)
+    if not scope.all_access:
+        return TOOLS[:i] + ACTION_TOOLS + extra + TOOLS[i:]
+    return TOOLS[:i] + ACTION_TOOLS + CANCEL_TOOLS + FULL_TOOLS + extra + TOOLS[i:]
 
 
 class Answer:
@@ -496,6 +510,9 @@ _ACTIONS = {
 
 
 def _run_tool(scope, name, args, state):
+    handled, out = features.run_tool(scope, state.get("phone"), name, args, state)
+    if handled:
+        return out
     if name == "task_status":
         return tracker.task_status(scope, args.get("ref"), args.get("kind") or "", args.get("fms") or "")
     if name == "portal_guide":
@@ -595,7 +612,7 @@ def answer(scope, message_text, history, was_voice=False, invoked=False, phone=N
         resp = _anthropic().beta.messages.create(
             model=config.CLAUDE_MODEL,
             max_tokens=16000,
-            system=SYSTEM,
+            system=_system(),
             tools=tools,
             messages=messages,
             output_config={"effort": config.CLAUDE_EFFORT},

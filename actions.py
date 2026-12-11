@@ -1494,6 +1494,9 @@ def execute(phone, dry_run=False):
         return f"(Test page: this would now be saved.)\n{p['summary']}"
     actor, prm = p["actor"], p["params"]
     try:
+        if str(p["action"]).startswith("feat:"):
+            import features
+            return features.execute(p["action"], prm, actor, phone)
         if p["action"] == "delegation":
             return _exec_delegation(prm, actor)
         if p["action"] == "ticket":

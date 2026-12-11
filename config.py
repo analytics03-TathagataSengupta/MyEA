@@ -171,3 +171,6 @@ def problems() -> list:
     if WA_INBOUND_MODE == "webhook" and not WA_WEBHOOK_SECRET:
         out.append("WA_INBOUND_MODE=webhook but WA_WEBHOOK_SECRET is empty.")
     return out
+
+# Scheduled feature sends (features.Job via scheduler.py). 0 = off.
+JOBS_ENABLED = (_env("JOBS_ENABLED", "1") or "1").strip().lower() in ("1", "true", "yes", "on")

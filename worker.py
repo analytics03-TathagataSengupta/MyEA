@@ -102,4 +102,6 @@ def start():
     _publish()
     threading.Thread(target=_loop, name="ea-poller", daemon=True).start()
     log.info("poller started")
+    import scheduler
+    scheduler.start()                  # feature jobs run in the poller's process only
     return True
