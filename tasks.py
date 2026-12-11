@@ -167,6 +167,7 @@ class Scope:
         self.all_access = all_access
         self.is_hod, self.is_rdoer = is_hod, is_rdoer
         self.is_director, self.is_ea = is_director, is_ea
+        self.phone = ""                 # asker's digits (set by scope_for)
 
     def allows(self, code):
         return self.all_access or code in self.codes
@@ -195,7 +196,9 @@ def scope_for(person, phone):
     digits = re.sub(r"\D", "", phone or "")
     mine = {person["emp_code"], *person.get("aliases", [])}
     if access.is_full_access(mine, digits):
-        return Scope(person, mine, all_access=True)
+        s = Scope(person, mine, all_access=True)
+        s.phone = digits
+        return s
     lst = _in_list(mine)
     hod_team = _codes_where(f"UPPER(TRIM(HOD_ID)) {_COLL} IN ({lst})") - mine
     doers = _codes_where(f"UPPER(TRIM(Reporting_DOER_id)) {_COLL} IN ({lst})") - mine
@@ -205,8 +208,10 @@ def scope_for(person, phone):
     dir_team = _codes_where(f"UPPER(TRIM(Reporting_DOER_id)) {_COLL} IN ({_in_list(dirs)})") if dirs else set()
     is_director = bool(mine & set(access.PC_DIRECTORS))
     is_ea = bool(mine & set(access.PC_DIRECTOR_EAS))
-    return Scope(person, mine | hod_team | doers | dirs | dir_team, all_access=False,
+    s = Scope(person, mine | hod_team | doers | dirs | dir_team, all_access=False,
                  is_hod=bool(hod_team), is_rdoer=bool(doers), is_director=is_director, is_ea=is_ea)
+    s.phone = digits
+    return s
 
 
 # ── people ──────────────────────────────────────────────────────────────────
