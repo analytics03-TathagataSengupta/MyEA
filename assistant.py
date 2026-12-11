@@ -26,6 +26,7 @@ import anthropic
 
 import actions
 import attachments
+import whatsapp
 import config
 import features
 import guide
@@ -85,6 +86,16 @@ Change Request = process_change_request_form.tasks; each FMS schema has tasks + 
 (source + id from get_tasks / get_fms_pending), then send_attachment for the files they want; a web \
 link is shared as text. Full-access askers may also send any portal file path found with the data \
 tools (portal: intrasite, milaap, construction_erp, document_control, exec).
+- READING FILES: you can open and read files, not only pass them on. A file they sent on WhatsApp \
+(photo of a challan, bill, site issue, a screenshot of a portal page, a PDF, an Excel sheet) -> \
+read_last_file, then use what is in it: answer their question, extract figures, check it against the \
+portal data (e.g. bill amount vs the ERP bill, challan items vs the indent, a screenshot's task id -> \
+task_status), and say what does not match. A portal file (task attachment, bill copy, drawing) -> \
+read_attachment to look inside before answering questions about it.
+- GO AS FAR AS THE QUESTION NEEDS (owner, 11-Dec-2026): you have many tools; combine and chain them \
+(find -> look inside -> compare -> summarise -> PDF/Excel) instead of answering from one lookup, and try \
+the tools before saying something cannot be done. Within the access rules above there is no limit on \
+how many lookups an answer may take.
 - PDF: when the asker asks for a PDF / report / document, or the answer lists more than 10 \
 items (tasks, tickets, bills, people), call make_pdf with the full data without being asked \
 (people kept asking "pdf dao" after long lists, Dec 2026; the PDF is in English), then reply with \
@@ -233,6 +244,31 @@ TOOLS = [
         },
     },
     {
+        "name": "read_last_file",
+        "description": (
+            "Open and READ the file the asker sent on WhatsApp in the last few minutes (photo, PDF, "
+            "Excel/CSV, Word, text): you see its contents and can answer from it, compare it with the "
+            "portal data, extract figures or check it. Use whenever they refer to a file they sent "
+            "('check this', 'is this bill right', a photo with a question)."),
+        "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "read_attachment",
+        "description": (
+            "Open and READ a portal attachment (bill copy, challan, quotation, drawing, photo, Excel) "
+            "instead of only sending it: same paths and rules as send_attachment (task_attachments first "
+            "unless full access). Up to 5 files per answer."),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "portal": {"type": "string", "description": "Default intrasite. Others: milaap, construction_erp, document_control, exec (full access)."},
+            },
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "make_pdf",
         "description": (
             "Build an Alcove-branded PDF (A4, English) that is sent to the asker as a WhatsApp document "
@@ -294,6 +330,10 @@ TOOLS = [
                 "text": {"type": "string", "description": "The WhatsApp message."},
                 "language": {"type": "string", "enum": LANGS},
                 "spoken_text": {"type": "string", "description": "Only for voice-note questions: the answer to be spoken."},
+                "private": {"type": "boolean", "description": (
+                    "Group chats only: send this answer (and any PDF/files) to the asker's own chat instead "
+                    "of the group; the group gets a one-line note. Use for anyone's personal task list, "
+                    "scores, performance or anything not meant for the whole group.")},
             },
             "required": ["text", "language"],
             "additionalProperties": False,
@@ -481,6 +521,7 @@ class Answer:
         self.silent, self.reason = silent, reason
         self.pdf = None            # (bytes, file_name) when make_pdf ran
         self.files = []            # [(bytes, file_name, mime)] portal attachments to send
+        self.private = False       # group chat: send to the asker's own chat instead
 
 
 def _anthropic():
@@ -571,6 +612,29 @@ def _run_tool(scope, name, args, state):
         files = attachments.task_attachments(scope, args.get("source"), args.get("task_id"), args.get("fms_db"))
         state["allowed_files"].update((f.get("portal"), f.get("path")) for f in files if f.get("path"))
         return {"files": files} if files else {"files": [], "note": "No attachment on this task."}
+    if name in ("read_last_file", "read_attachment"):
+        import file_reader
+        if state["read"] >= 5:
+            raise tasks.ScopeError("At most 5 files can be read per answer.")
+        if name == "read_last_file":
+            m = actions._media(state.get("phone") or "")
+            if not m:
+                raise tasks.ScopeError("No file from them in the last few minutes: ask them to send it again.")
+            data, mime = whatsapp.download_media(m["msg"])
+            fname = m.get("name") or "file"
+        else:
+            portal = (args.get("portal") or "intrasite").lower()
+            path = (args.get("path") or "").strip()
+            if not scope.all_access and (portal, path) not in state["allowed_files"]:
+                raise tasks.ScopeError("List the task's files with task_attachments first; only those can be read.")
+            data, fname, mime = attachments.fetch(portal, path)
+        try:
+            blocks, summary = file_reader.blocks(data, fname, mime)
+        except file_reader.FileReadError as exc:
+            raise tasks.ScopeError(str(exc)) from exc
+        state["read"] += 1
+        state["inline"].extend(blocks)
+        return summary
     if name == "send_attachment":
         portal = (args.get("portal") or "intrasite").lower()
         path = (args.get("path") or "").strip()
@@ -627,7 +691,7 @@ def _clip(text):
 
 
 def answer(scope, message_text, history, was_voice=False, invoked=False, phone=None, pending=None,
-           handovers=None, has_file=False, lang_pref=None):
+           handovers=None, has_file=False, lang_pref=None, group=None):
     """Runs the tool loop. Returns an Answer (possibly silent)."""
     me = scope.me
     t_now = tasks.now()
@@ -640,8 +704,14 @@ def answer(scope, message_text, history, was_voice=False, invoked=False, phone=N
         + (" " + INVOKED_NOTE.format(tag=config.TRIGGER_TAG) if invoked else "")
         + (f" Waiting for their YES/NO on: {pending['summary']!r}." if pending else "")
         + (f" Leave handovers waiting for THIS person's answer as HOD: {json.dumps(handovers)}." if handovers else "")
-        + (" They have sent a file on WhatsApp in the last few minutes (usable with attach_last_file)."
-           if has_file else "")
+        + (" They have sent a file on WhatsApp in the last few minutes: read_last_file opens it; "
+           "attach_last_file attaches it to a portal action." if has_file else "")
+        + (f" GROUP CHAT: this came from the WhatsApp group {group.get('name')!r} where they tagged you; "
+           "every member reads your reply. Answer what is fine for the whole group (project status, a "
+           "task's status, how-to, counts). Anyone's personal task list, scores, performance or HR-like "
+           "detail: reply with private=true (it goes to the asker's own chat). Nothing can be saved or "
+           "changed from a group: for that ask them to message you directly. Keep group replies short."
+           if group else "")
         + ({"bn": " They asked to be answered in Bengali: reply in Bengali (Benglish in English letters "
                   "if they write in English letters, else Bengali script), even if this message is in English.",
             "hi": " They asked to be answered in Hindi: reply in Hindi (Hinglish in English letters if they "
@@ -650,7 +720,9 @@ def answer(scope, message_text, history, was_voice=False, invoked=False, phone=N
     )
     messages = list(history) + [{"role": "user", "content": f"[{context}]\n\n{message_text}"}]
     tools = tools_for(scope)
-    state = {"pdf": None, "files": [], "allowed_files": set(), "phone": phone}
+    if group:                    # no confirmed changes from a group chat
+        tools = [t for t in tools if "prepare" not in t["name"]]
+    state = {"pdf": None, "files": [], "allowed_files": set(), "phone": phone, "inline": [], "read": 0}
 
     def done(ans):
         if not ans.silent:
@@ -698,8 +770,10 @@ def answer(scope, message_text, history, was_voice=False, invoked=False, phone=N
             if not text:
                 return Answer(silent=True, reason="empty reply")
             lang = inp.get("language") if inp.get("language") in LANGS else "en"
-            return done(Answer(text=text, language=lang,
-                               spoken_text=(inp.get("spoken_text") or "").strip() or None))
+            ans = Answer(text=text, language=lang,
+                         spoken_text=(inp.get("spoken_text") or "").strip() or None)
+            ans.private = bool(group and inp.get("private"))
+            return done(ans)
 
         if not calls:
             # Ended in plain text without calling reply: use that text.
@@ -732,6 +806,9 @@ def answer(scope, message_text, history, was_voice=False, invoked=False, phone=N
             results.append({"type": "text", "text": (
                 "No more lookups: call reply NOW with what you have found so far, in the asker's "
                 "language. Say briefly what you could not check and how they can ask for it.")})
+        if state["inline"]:      # files read this round: shown right after the tool results
+            results.extend(state["inline"])
+            state["inline"] = []
         messages.append({"role": "user", "content": results})
 
     log.warning("tool loop hit %d steps without a reply", MAX_STEPS)

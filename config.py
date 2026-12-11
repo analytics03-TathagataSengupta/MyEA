@@ -4,6 +4,7 @@ environment; a local `.env` file next to this one is read first (it is
 gitignored). See `.env.example` for every key.
 """
 
+import re
 import os
 from pathlib import Path
 
@@ -116,6 +117,12 @@ VOICE_AFTER_TAG_MIN = int(_env("VOICE_AFTER_TAG_MIN", "5") or 0)
 REPLY_TO_UNKNOWN = _flag("REPLY_TO_UNKNOWN", "0")
 HISTORY_TURNS = int(_env("HISTORY_TURNS", "6"))   # prior exchanges kept per chat
 HISTORY_MAX_AGE_MIN = int(_env("HISTORY_MAX_AGE_MIN", "120"))
+# WhatsApp groups (owner, 11-Dec-2026: "Group tagging do"): the bot answers a
+# group message only when tagged: an @mention of its number, or one of the
+# GROUP_TAGS words. Untagged group traffic is never logged or sent to a model.
+GROUPS_ENABLED = _flag("GROUPS_ENABLED", "1")
+GROUP_TAGS = [t.strip().lower() for t in _env("GROUP_TAGS", "@ea,@assistant,@alcove,@bot").split(",") if t.strip()]
+BOT_PHONE = re.sub(r"[^0-9]", "", _env("BOT_PHONE"))      # for @mentions; else read from the gateway
 # Loop guard: another bot (e.g. an HR assistant on someone's number, 9-Dec-2026)
 # can reply to our replies forever. Beyond LOOP_MAX_REPLIES answers to one
 # number within LOOP_WINDOW_MIN, the bot goes quiet for that number.

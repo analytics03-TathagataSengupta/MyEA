@@ -1,9 +1,10 @@
 """
 One inbound WhatsApp message → (maybe) one answer.
 
-  1. Skip what is not a live, one-to-one message from someone else: our own
-     messages, groups, history sync, edits/deletes, and anything already
-     handled (waKey is claimed once in store.messages_log).
+  1. Skip what is not a live message from someone else: our own messages,
+     broadcasts, history sync, edits/deletes, and anything already handled
+     (waKey is claimed once in store.messages_log). In a group, only a message
+     that tags the bot (@its number or a GROUP_TAGS word) counts.
   2. Identify the sender by their number (tasks.identify). Numbers not in
      Employee_Master, and INACTIVE employees, are ignored, tag or not.
   3. Voice note → transcript (voice.transcribe). Other media → ignored.
@@ -78,9 +79,19 @@ def handle_message(msg):
     if msg.get("fromMe") or msg.get("isHistorySync") or msg.get("deleted"):
         return
     chat = msg.get("chat") or {}
-    if chat.get("kind") != "user":
-        return                                   # groups and broadcasts: never
-    phone = (chat.get("phone") or "").lstrip("+")
+    group = None
+    if chat.get("kind") == "group":
+        # Groups: only when tagged; the asker is the sender (their own number).
+        if not config.GROUPS_ENABLED:
+            return
+        phone = ((msg.get("sender") or {}).get("phone") or "").lstrip("+")
+        group = {"jid": chat.get("groupJid"), "name": chat.get("name") or chat.get("displayName") or "group"}
+        if not group["jid"]:
+            return
+    elif chat.get("kind") == "user":
+        phone = (chat.get("phone") or "").lstrip("+")
+    else:
+        return                                   # broadcasts, channels: never
     wa_key = msg.get("waKey")
     if not phone or not wa_key:
         return
@@ -105,6 +116,8 @@ def handle_message(msg):
 
     mtype = msg.get("type")
     kind = "voice" if mtype in ("voice", "audio") else ("text" if mtype == "text" else "other")
+    if group:
+        return _group_message(msg, wa_key, phone, kind, group)
     if kind == "other" and mtype in ("image", "document", "video") and not _TAG_RE:
         # A file for a later "attach it" (FMS raise / submit): remembered for
         # an active employee only, nothing sent to a model, nothing logged.
@@ -140,6 +153,73 @@ def handle_message(msg):
             store.finish_message(wa_key, outcome="error", detail=str(exc)[:500])
     return
 
+
+
+_bot_digits_cache = {"at": 0.0, "v": ""}
+
+
+def _bot_digits():
+    """The bot's own number (digits), for @mentions in groups."""
+    if config.BOT_PHONE:
+        return config.BOT_PHONE
+    if time.time() - _bot_digits_cache["at"] < 3600:
+        return _bot_digits_cache["v"]
+    v = ""
+    try:
+        st = whatsapp.number_status() or {}
+        v = re.sub(r"[^0-9]", "", str(st.get("phone") or st.get("number") or ""))
+    except Exception:  # noqa: BLE001 - tags still work by word
+        pass
+    _bot_digits_cache.update(at=time.time(), v=v)
+    return v
+
+
+def _group_tag(text):
+    """(tagged, text without the tag)."""
+    t = text or ""
+    low = t.lower()
+    tagged = False
+    digits = _bot_digits()
+    if digits and re.search(r"@\+?" + re.escape(digits[-10:]) + r"\b|@\+?" + re.escape(digits) + r"\b", t):
+        tagged = True
+        t = re.sub(r"@\+?\d{10,15}\b", " ", t)
+    for tag in config.GROUP_TAGS:
+        if re.search(r"(?<![\w@])" + re.escape(tag) + r"\b", low):
+            tagged = True
+            t = re.sub(r"(?<![\w@])" + re.escape(tag) + r"\b", " ", t, flags=re.I)
+    return tagged, re.sub(r"\s+", " ", t).strip()
+
+
+def _group_message(msg, wa_key, phone, kind, group):
+    """A group message: a file is remembered for its sender (so "@ea read this"
+    can open it); anything else counts only when the bot is tagged."""
+    if phone in config.IGNORE_PHONES:
+        return
+    if kind == "other" and msg.get("type") in ("image", "document", "video"):
+        media = msg.get("media") or {}
+        ext = {"image": "jpg", "video": "mp4"}.get(msg.get("type"), "pdf")
+        store.put("media." + phone, {"msg": msg, "at": time.time(),
+                                     "name": media.get("fileName") or f"whatsapp_{msg.get('type')}.{ext}"})
+        kind = "text"                         # its caption may carry the tag
+    if kind != "text":
+        return                                # voice notes cannot carry a tag
+    tagged, text = _group_tag(msg.get("text"))
+    if not tagged:
+        return                                # not for the bot: never logged, never sent to a model
+    sent, got = _ts(msg.get("waTimestamp")), _ts(msg.get("receivedAt")) or _ts(msg.get("waTimestamp"))
+    now_ = datetime.now(timezone.utc)
+    if (got and (now_ - got).total_seconds() > MAX_AGE_S) or (sent and (now_ - sent).total_seconds() > MAX_LATE_S):
+        return
+    msg = dict(msg, text=text)
+    sender = (msg.get("sender") or {}).get("displayName") or ""
+    if not store.claim_message(wa_key, phone, f"{sender} @ {group['name']}"[:120], "text"):
+        return
+    with _lock_for(group["jid"] + "|" + phone):
+        try:
+            _answer(msg, wa_key, phone, "text", True, group=group)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("group message %s failed", wa_key)
+            store.finish_message(wa_key, outcome="error", detail=str(exc)[:500])
 
 
 def _stash_media(msg, phone):
@@ -190,6 +270,15 @@ _LANG_ASK = [
     ("hi", re.compile(r"\b(hindi)\s*(me|mein|te|e|in)?\s*(bolo|batao|likho|bol|reply|answer|do|dao)\b|\b(in|reply in|answer in)\s+hindi\b|हिंदी में", re.I)),
     ("en", re.compile(r"\b(english)\s*(me|mein|te|e|in)?\s*(bolo|batao|likho|bol|reply|answer|do|dao)\b|\b(in|reply in|answer in)\s+english\b", re.I)),
 ]
+
+
+_PRIVATE_NOTE = {
+    "en": "📩 {name}, I've sent you the details in a private chat.",
+    "hinglish": "📩 {name}, details aapko private chat me bhej diye hain.",
+    "benglish": "📩 {name}, details apnake private chat e pathiye diyechi.",
+    "hi": "📩 {name}, जानकारी आपको निजी चैट में भेज दी है।",
+    "bn": "📩 {name}, বিস্তারিত আপনাকে ব্যক্তিগত চ্যাটে পাঠিয়েছি।",
+}
 
 
 def _keep_last_pdf(phone, data, fname):
@@ -250,11 +339,14 @@ def _say(to, wa_key, text, detail):
     store.finish_message(wa_key, outcome="replied", reply=text, detail=detail)
 
 
-def _answer(msg, wa_key, phone, kind, invoked):
+def _answer(msg, wa_key, phone, kind, invoked, group=None):
     """invoked: the asker addressed the bot with the trigger tag, so every
     outcome gets a reply. Without a tag (TRIGGER_TAG empty) the bot stays
-    silent rather than answer someone's personal chat."""
-    to = phone
+    silent rather than answer someone's personal chat. group: {"jid", "name"}
+    when the question came from a group (replies go there; nothing is saved
+    from a group; personal detail goes to the asker's own chat)."""
+    to = group["jid"] if group else phone
+    hkey = f"g:{group['jid']}:{phone}" if group else phone      # a group's thread is its own history
 
     try:
         person = tasks.identify(phone)
@@ -315,7 +407,7 @@ def _answer(msg, wa_key, phone, kind, invoked):
 
     # A confirmation for a pending action is decided here, not by the model:
     # only a plain yes saves anything.
-    pend = actions.pending(phone)
+    pend = None if group else actions.pending(phone)
     if pend and actions.is_yes(text):
         result = actions.execute(phone) or "Nothing was pending."
         store.add_history(phone, "user", text)
@@ -331,13 +423,14 @@ def _answer(msg, wa_key, phone, kind, invoked):
     lang = _asked_language(text)
     if lang:
         store.put("lang:" + phone, lang)
-    history = store.get_history(phone, config.HISTORY_TURNS, config.HISTORY_MAX_AGE_MIN)
+    history = store.get_history(hkey, config.HISTORY_TURNS, config.HISTORY_MAX_AGE_MIN)
     waiting = _waiting_notes(to, wa_key, text)
     try:
         ans = assistant.answer(scope, text, history, was_voice=(kind == "voice"), invoked=invoked,
-                               phone=phone, pending=pend, handovers=actions.handovers_for(phone),
+                               phone=phone, pending=pend,
+                               handovers=None if group else actions.handovers_for(phone),
                                has_file=bool(actions._media(phone)),
-                               lang_pref=store.get("lang:" + phone))
+                               lang_pref=store.get("lang:" + phone), group=group)
     except mcp_client.NotConnected:
         return _say(to, wa_key, NOT_CONNECTED_MSG, "MCP not connected")
     finally:
@@ -347,8 +440,18 @@ def _answer(msg, wa_key, phone, kind, invoked):
         store.finish_message(wa_key, outcome="silent", detail=ans.reason[:300])
         return
 
-    whatsapp.send_text(to, _late_note(msg) + ans.text, f"ea-{wa_key}", reply_to=wa_key)
     detail = f"lang {ans.language}" + (f", arrived {msg['_late_min']} min late" if msg.get("_late_min") else "")
+    if group:
+        detail += f", group {group['name']}"
+    if group and ans.private:
+        # Personal detail asked in a group: the answer goes to the asker's own chat.
+        whatsapp.send_text(to, _PRIVATE_NOTE.get(ans.language, _PRIVATE_NOTE["en"]).format(
+            name=(person.get("name") or "").split(" ")[0]), f"ea-note-{wa_key}", reply_to=wa_key)
+        to = phone
+        whatsapp.send_text(to, f"(From your question in {group['name']})\n" + ans.text, f"ea-{wa_key}")
+        detail += ", sent privately"
+    else:
+        whatsapp.send_text(to, _late_note(msg) + ans.text, f"ea-{wa_key}", reply_to=wa_key)
     if ans.pdf:
         data, fname = ans.pdf
         try:
@@ -374,8 +477,8 @@ def _answer(msg, wa_key, phone, kind, invoked):
             log.warning("voice reply failed: %s", exc)
             detail += f", voice reply failed: {str(exc)[:120]}"
 
-    store.add_history(phone, "user", text)
-    store.add_history(phone, "assistant", ans.text)
+    store.add_history(hkey, "user", text)
+    store.add_history(hkey, "assistant", ans.text)
     store.finish_message(wa_key, outcome="replied", reply=ans.text, detail=detail)
 
 
