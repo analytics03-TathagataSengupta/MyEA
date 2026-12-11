@@ -101,6 +101,9 @@ FULL_ACCESS_CODES = {c.strip().upper() for c in _env(
     "AR000623,AR000773,AR002251,AR002252,AR000979,AR002219,AR001982,AR002183").split(",") if c.strip()}
 # Phones (country code, digits only, comma-separated) with full access too.
 ADMIN_PHONES = {p.strip().lstrip("+") for p in _env("ADMIN_PHONES").split(",") if p.strip()}
+# The bot's owner(s): may pause the bot / switch jobs off from WhatsApp and get
+# health alerts. Emp codes; the ADMIN_PHONES numbers count as owners too.
+OWNER_CODES = {c.strip().upper() for c in _env("OWNER_CODES").split(",") if c.strip()}
 # Only messages carrying this tag reach the bot (case-insensitive). Anything
 # else on the number is the owner's own chat: not answered, not logged, never
 # sent to an AI model. Empty = every message is considered (not recommended).

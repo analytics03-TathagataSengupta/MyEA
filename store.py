@@ -119,6 +119,24 @@ def finish_message(wa_key, **fields):
     conn().execute(f"UPDATE messages_log SET {cols} WHERE wa_key = ?", (*sets.values(), wa_key))
 
 
+# ── owner switches (set from WhatsApp by features/owner_admin.py) ──────────
+PAUSE_KEY = "ctl.paused_until"          # epoch seconds; bot answers only owners until then
+JOBS_OFF_KEY = "ctl.jobs_off"           # list of job names switched off ("*" = all)
+
+
+def paused_until():
+    v = get(PAUSE_KEY)
+    try:
+        return float(v) if v and float(v) > time.time() else None
+    except (TypeError, ValueError):
+        return None
+
+
+def jobs_off():
+    v = get(JOBS_OFF_KEY) or []
+    return set(v) if isinstance(v, list) else set()
+
+
 def replies_since(phone, seconds):
     """How many answers this number got recently (loop guard)."""
     row = conn().execute("SELECT COUNT(*) n FROM messages_log WHERE phone = ? AND received_at >= ? "

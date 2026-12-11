@@ -47,5 +47,45 @@ class LoopGuard(unittest.TestCase):
             config.IGNORE_PHONES.discard("9300")
 
 
+class OwnerSwitches(unittest.TestCase):
+    def setUp(self):
+        db = sqlite3.connect(":memory:", isolation_level=None)
+        db.row_factory = sqlite3.Row
+        db.executescript(store.SCHEMA)
+        p = mock.patch.object(store, "conn", lambda: db)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_pause_and_jobs_off(self):
+        self.assertIsNone(store.paused_until())
+        store.put(store.PAUSE_KEY, time.time() + 600)
+        self.assertTrue(store.paused_until())
+        store.put(store.PAUSE_KEY, time.time() - 1)
+        self.assertIsNone(store.paused_until())
+        store.put(store.JOBS_OFF_KEY, ["checklist_nudge"])
+        self.assertEqual(store.jobs_off(), {"checklist_nudge"})
+
+    def test_owner(self):
+        with mock.patch.object(config, "OWNER_CODES", {"AR000001"}), \
+                mock.patch.object(config, "ADMIN_PHONES", {"919000000000"}):
+            self.assertTrue(bot.is_owner({"emp_code": "AR000001"}, "1"))
+            self.assertTrue(bot.is_owner({"emp_code": "AR000002", "aliases": ["AR000001"]}, "1"))
+            self.assertTrue(bot.is_owner({"emp_code": "AR000009"}, "+919000000000"))
+            self.assertFalse(bot.is_owner({"emp_code": "AR000009"}, "1"))
+
+    def test_scheduler_skips_jobs_off(self):
+        import features
+        import scheduler
+        ran = []
+        job = features.Job("t_job", lambda now: True, lambda now: ran.append(1))
+        with mock.patch.object(features, "jobs", lambda: [job]):
+            store.put(store.JOBS_OFF_KEY, ["t_job"])
+            scheduler._tick()
+            self.assertEqual(ran, [])
+            store.put(store.JOBS_OFF_KEY, [])
+            scheduler._tick()
+            self.assertEqual(ran, [1])
+
+
 if __name__ == "__main__":
     unittest.main()

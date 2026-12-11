@@ -192,6 +192,12 @@ _LANG_ASK = [
 ]
 
 
+def is_owner(person, phone):
+    codes = {person.get("emp_code", "")} | set(person.get("aliases") or [])
+    return bool({c.upper() for c in codes if c} & config.OWNER_CODES) or \
+        (phone or "").lstrip("+") in config.ADMIN_PHONES
+
+
 def _asked_language(text):
     for code, rx in _LANG_ASK:
         if rx.search(text or ""):
@@ -257,6 +263,11 @@ def _answer(msg, wa_key, phone, kind, invoked):
                              detail="number on several employees: " + ", ".join(person["candidates"]))
         return
     store.finish_message(wa_key, emp_code=person["emp_code"])
+
+    # Paused by the owner from WhatsApp: only owners are answered until it ends.
+    if store.paused_until() and not is_owner(person, phone):
+        store.finish_message(wa_key, outcome="silent", detail="bot paused by the owner")
+        return
 
     # Loop guard: a bot answering our answers. Quiet for this number until the window passes.
     if config.LOOP_MAX_REPLIES and \

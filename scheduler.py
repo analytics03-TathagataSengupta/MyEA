@@ -23,8 +23,11 @@ _started = False
 def _tick():
     import features
     now = tasks.now()
+    off = store.jobs_off()                    # switched off by the owner on WhatsApp
     for job in features.jobs():
         try:
+            if "*" in off or job.name in off:
+                continue
             if not job.when(now):
                 continue
             k = f"job.{job.name}"
