@@ -1,10 +1,11 @@
+import sqlite3
 import time
 import unittest
+from unittest import mock
 
 import bot
 import config
 import store
-from tests import fake
 
 
 class LanguageAsk(unittest.TestCase):
@@ -16,8 +17,15 @@ class LanguageAsk(unittest.TestCase):
 
 
 class LoopGuard(unittest.TestCase):
+    """Runs on a throwaway in-memory log, never the real state/assistant.db."""
+
     def setUp(self):
-        fake.patch_all(fake.FakeDB())
+        db = sqlite3.connect(":memory:", isolation_level=None)
+        db.row_factory = sqlite3.Row
+        db.executescript(store.SCHEMA)
+        p = mock.patch.object(store, "conn", lambda: db)
+        p.start()
+        self.addCleanup(p.stop)
 
     def test_counts_recent_replies_only(self):
         now = time.time()
