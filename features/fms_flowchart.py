@@ -715,7 +715,8 @@ def _make_chart_flowables(items, avail_w, first_h, page_h):
                             + [(reg, 7.2, ln, 0) for ln in ml])
             it["_h"] = max(sum(x[1] * 1.25 for x in it["_lines"]) + (9 if it["type"] == "decision" else 7),
                            11 * mm)
-        it["_h"] = max(it["_h"], calls_h)
+        it["_bh"] = it["_h"]                 # the shape itself
+        it["_h"] = max(it["_h"], calls_h)    # its row (callouts beside it)
         lab = " / ".join(filter(None, ((b[0] or "") + (f" ({b[3]})" if b[3] else "") for b in straight)))
         it["_arrow_lab"] = simpleSplit(lab.upper(), reg, 6.5, 60 * mm) if lab else []
         it["_gap"] = max(8 * mm, len(it["_arrow_lab"]) * 7.5 + 5 * mm)
@@ -751,7 +752,7 @@ def _make_chart_flowables(items, avail_w, first_h, page_h):
             for it in self.its:
                 self._node(c, it, Y)
             for it in self.its:
-                top, bot = Y(it["_y"]), Y(it["_y"] + it["_h"])
+                top, bot = Y(it["_y"]), Y(it["_y"] + it["_bh"])
                 # straight arrow down to the next item
                 if it["_straight"]:
                     nx = pos[it["_straight"][0][2]]
@@ -785,7 +786,7 @@ def _make_chart_flowables(items, avail_w, first_h, page_h):
                     if tgt is None or tgt["_chunk"] != self.idx or tgt is it:
                         continue
                     ya = (top + bot) / 2
-                    yb = Y(tgt["_y"] + tgt["_h"] / 2)
+                    yb = Y(tgt["_y"] + tgt["_bh"] / 2)
                     lo, hi = min(ya, yb), max(ya, yb)
                     lane = next((i for i, iv in enumerate(lanes)
                                  if all(hi < a - 4 or lo > b_ + 4 for a, b_ in iv)), None)
@@ -839,7 +840,7 @@ def _make_chart_flowables(items, avail_w, first_h, page_h):
 
         def _node(self, c, it, Y):
             top = Y(it["_y"])
-            h = it["_h"]
+            h = it["_bh"]
             c.setLineWidth(1)
             if it["type"] in ("start", "stop"):
                 w = it["_ow"]
