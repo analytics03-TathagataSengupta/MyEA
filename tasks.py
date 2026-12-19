@@ -479,6 +479,20 @@ def _tickets(codes, a, b, open_carry):
     return out
 
 
+def fetch_split(fn, codes):
+    """fn(codes) -> rows, for many people at once (scheduled jobs). _q stops at
+    MAX_TASK_ROWS rows, so a full answer means the list was cut: split the
+    codes in half and ask again, down to one person."""
+    codes = list(codes)
+    if not codes:
+        return []
+    rows = fn(codes)
+    if len(rows) < MAX_TASK_ROWS or len(codes) == 1:
+        return rows
+    mid = len(codes) // 2
+    return fetch_split(fn, codes[:mid]) + fetch_split(fn, codes[mid:])
+
+
 def get_tasks(scope, who="me", period="today", status="all", source="all",
               date_from=None, date_to=None):
     """The tool behind every task question. Returns a compact dict for the

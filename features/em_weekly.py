@@ -22,8 +22,11 @@ rules, WND % = -(pending / total), WND on-time % = -(delayed / done)
 Every message says the EM counts are the bot's approximation.
 
 Job em_weekly_wa: Saturday 18:30 IST, only with EM_WEEKLY_WA=1 (default off).
+Job em_midweek_wa: Wednesday 17:00 IST, each person's week so far and what is
+still due before Sunday, only with EM_MIDWEEK=1 (default off; see below).
 """
 
+import logging
 import os
 import re
 from datetime import timedelta
@@ -31,6 +34,8 @@ from datetime import timedelta
 import tasks
 from features import Job
 from features import quality
+
+log = logging.getLogger("features.em_weekly")
 
 NAME = "em_weekly"
 PROMPT = ("- Weekly EM summary: em_weekly_summary gives the week's EM figures of the asker (an HOD: with "
@@ -81,11 +86,13 @@ def em_rows(codes, mon, sun):
     fy, wn = quality.qc_fy_start(mon).year, quality.qc_week(mon)[0]
     per, errors = {c: {"total_task": 0, "done": 0, "delayed": 0} for c in codes}, []
     for part in _chunks(codes):
-        for label, fn in (("checklist", lambda: tasks._checklist(part, mon, sun)),
-                          ("delegation", lambda: tasks._delegation(part, mon, sun, False)),
-                          ("ticket", lambda: tasks._tickets(part, mon, sun, False))):
+        # fetch_split: a week of checklist rows for 150 people passes _q's
+        # 400-row cut, which silently dropped tasks from the counts.
+        for label, fn in (("checklist", lambda c: tasks._checklist(c, mon, sun)),
+                          ("delegation", lambda c: tasks._delegation(c, mon, sun, False)),
+                          ("ticket", lambda c: tasks._tickets(c, mon, sun, False))):
             try:
-                for t in fn():
+                for t in tasks.fetch_split(fn, part):
                     p = per.get(t["emp"])
                     if p is not None:
                         p["total_task"] += 1
@@ -203,6 +210,124 @@ def weekly_run(now):
     return out
 
 
+# ── the Wednesday mid-week preview (EM_MIDWEEK=1) ───────────────────────────
+# Wednesday 17:00 IST, one WhatsApp per person: the EM figures of this week so
+# far (tasks due Monday to today, em_rows above: the same approximation and
+# the same (-)Score rule) and the tasks still due before Sunday ends.
+#   EM_MIDWEEK=1               turn it on (default off)
+#   EM_MIDWEEK_CODES=AR..,..   pilot allow-list (optional)
+#   EM_MIDWEEK_AUDIENCE        'users' (default: messaged the bot in 30 days) or 'all'
+#   EM_MIDWEEK_MAX             at most this many messages (default 300)
+MID_KEY = "emmid."
+MID_LIST = 8
+
+
+def _mid_on():
+    return os.environ.get("EM_MIDWEEK", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def midweek_when(now):
+    """Wednesday 17:00 to 17:59 IST (once a day: scheduler key)."""
+    return _mid_on() and now.weekday() == 2 and now.hour == 17
+
+
+def _mid_max():
+    try:
+        return max(1, int(os.environ.get("EM_MIDWEEK_MAX", "300")))
+    except ValueError:
+        return 300
+
+
+def still_due(codes, now, sun):
+    """{code: [task]} not done, due after `now` and by Sunday night."""
+    out, errors = {}, []
+    for part in _chunks(codes):
+        for label, fn in (("checklist", lambda c: tasks._checklist(c, now.date(), sun)),
+                          ("delegation", lambda c: tasks._delegation(c, now.date(), sun, False)),
+                          ("ticket", lambda c: tasks._tickets(c, now.date(), sun, False))):
+            try:
+                for t in tasks.fetch_split(fn, part):
+                    if t["done"] or t.get("shifted") or not t.get("planned") or t["planned"] <= now:
+                        continue
+                    out.setdefault(t["emp"], []).append(t)
+            except tasks.mcp_client.NotConnected:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{label}: {str(exc)[:100]}")
+    for v in out.values():
+        v.sort(key=lambda t: t["planned"])
+    return out, errors
+
+
+def midweek_text(name, r, upcoming, week_num, mon, today):
+    first = (" " + name.split()[0].title()) if (name or "").split() else ""
+    lines = [f"📊 Hi{first}, your EM score so far this week (Week {week_num}, {mon:%a %d %b} – {today:%a %d %b}):"]
+    if "minus_score" in r:
+        lines.append(f"*{_pct(r['wnd_pct'])}* ((-)Score entered by management for this week)")
+    else:
+        lines.append(f"*{_pct(r['wnd_pct'])}* (WND) / *{_pct(r['wnd_ontime_pct'])}* on-time")
+    lines.append(f"Done {r['done']} of {r['total_task']} · {r['pending']} pending · {r['delayed']} delayed")
+    if upcoming:
+        lines += ["", f"{len(upcoming)} task(s) still due before Sunday:"]
+        for t in upcoming[:MID_LIST]:
+            lines.append(f"• {t['planned']:%a %H:%M} {str(t.get('task') or '').strip()[:70]} ({t['source']})")
+        if len(upcoming) > MID_LIST:
+            lines.append(f"…and {len(upcoming) - MID_LIST} more: ask 'what is pending for me this week'")
+    else:
+        lines += ["", "Nothing else is due before Sunday."]
+    lines += ["", "_The bot's approximation from Checklist, Delegation and Support Tickets due Monday to today "
+                  "(0% is best); the EM Report also counts FMS steps, MOM, PMS and Group D._"]
+    return "\n".join(lines)
+
+
+def midweek_run(now):
+    import store
+    import whatsapp
+    from features import daily_checklist
+    if not _mid_on():
+        return 0
+    today = now.date()
+    mon, sun = week_of(today)
+    emps, _teams = hods_and_teams()
+    codes = set(emps)
+    allow = {c.strip().upper() for c in os.environ.get("EM_MIDWEEK_CODES", "").split(",")
+             if tasks._CODE_RE.match(c.strip().upper())}
+    if allow:
+        codes &= allow
+    if os.environ.get("EM_MIDWEEK_AUDIENCE", "users").strip().lower() != "all":
+        codes &= daily_checklist._recent_bot_users()
+    codes = sorted(c for c in codes if tasks._CODE_RE.match(c))
+    if not codes:
+        return 0
+    data = em_rows(codes, mon, today)
+    upcoming, errs = still_due(codes, now, sun)
+    if data["errors"] or errs:
+        log.warning("em midweek: sources not read: %s", "; ".join(data["errors"] + errs)[:300])
+    people = daily_checklist._people(codes)
+    sent, cap, seen = 0, _mid_max(), set()
+    for c in codes:
+        p, r = people.get(c), data["rows"].get(c)
+        if not p or not r or p["wa"] in seen:
+            continue
+        if not r["total_task"] and not upcoming.get(c):
+            continue                                   # nothing this week: no message
+        if sent >= cap:
+            break
+        ten = daily_checklist._ten(p["wa"])
+        if (store.get(MID_KEY + ten) or {}).get("date") == today.isoformat():
+            continue
+        seen.add(p["wa"])
+        msg = midweek_text(p["name"] or emps[c].get("n") or "", r, upcoming.get(c, []), data["week_num"], mon, today)
+        try:
+            whatsapp.send_text(p["wa"], msg, f"ea-emmid-{today:%Y%m%d}-{ten}", priority="normal")
+        except Exception as exc:  # noqa: BLE001 - one bad number must not stop the rest
+            log.warning("em midweek to %s… failed: %s", ten[:4], exc)
+            continue
+        store.put(MID_KEY + ten, {"date": today.isoformat()})
+        sent += 1
+    return sent
+
+
 TOOLS = [
     {"name": "em_weekly_summary", "who": "all",
      "description": "The weekly EM summary as the Saturday EM mail gives it: per person Total / Done / Pending / "
@@ -222,4 +347,4 @@ def run(scope, phone, name, args, state):
 
 
 ACTIONS = {}
-JOBS = [Job("em_weekly_wa", when, weekly_run, key=key)]
+JOBS = [Job("em_weekly_wa", when, weekly_run, key=key), Job("em_midweek_wa", midweek_when, midweek_run)]
