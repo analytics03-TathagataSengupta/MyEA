@@ -611,6 +611,347 @@ def fms_enter_deadline(defn, to_code, now, via=None, rework=False, created_at=No
                              holidays=hol, slot=slot), "step"
 
 
+# ── Deadline explanations ─────────────────────────────────────────────────
+#  "Why is this due then?"  (Vendor Registration raised 18:00, P2 due next
+#  day 11:00; "is the Task 51 TAT wrong?").  fms_deadline_explain() recomputes
+#  the deadline with the SAME functions and inputs the engine used and words
+#  it; when the recomputed time is not the stored one (set by hand, an older
+#  rule, an extension) it says only "Due <time> (<rule> <n> <unit>)", so the
+#  text can never contradict the deadline it sits next to.
+
+_EXPLAIN_TOL = timedelta(seconds=90)
+_RULE_WORDS = {"after_previous": "after the previous step", "after_raise": "after raise",
+               "after_step": "after step", "fixed_time": "working days at a fixed time",
+               "calendar_days": "calendar days", "month_day": "day of the month",
+               "field_date": "days from a date on the form"}
+
+
+def _xw(dt):
+    return f"{dt:%a %d-%b %H:%M}"
+
+
+def _xd(d):
+    return f"{d:%a %d-%b}"
+
+
+def _xnum(v):
+    try:
+        f = float(v or 0)
+    except (TypeError, ValueError):
+        return str(v)
+    return str(int(f)) if f == int(f) else f"{f:g}"
+
+
+def _xdur(td):
+    m = int(round(td.total_seconds() / 60))
+    h, m = divmod(m, 60)
+    if not h:
+        return f"{m} min"
+    return f"{h} h" + (f" {m} min" if m else "")
+
+
+def _xtat(tv, tu):
+    n = _xnum(tv)
+    if str(tu or "hours").lower() == "days":
+        return f"{n} working day{'' if n == '1' else 's'} ({_xnum(fms_tat_hours(tv, 'days'))} office hours)"
+    return f"{n} working hour{'' if n == '1' else 's'}"
+
+
+def _xoff_reason(dt, hol):
+    """Why `dt` is outside working time (None when it is inside)."""
+    d = dt.date()
+    if d in hol:
+        return "a holiday"
+    if d.weekday() == 6:
+        return "a Sunday"
+    if dt.time() >= _close_time(d):
+        return f"after the {_close_time(d):%H:%M} close"
+    if dt.time() < WORK_OPEN:
+        return f"before the {WORK_OPEN:%H:%M} opening"
+    return None
+
+
+def _xskipped(d0, d1, hol):
+    """Non-working days strictly between dates d0 and d1, worded."""
+    out, d = [], d0 + timedelta(days=1)
+    while d < d1 and len(out) < 60:
+        if not _working_day(d, hol):
+            out.append(f"holiday {_xd(d)}" if d in hol else _xd(d))
+        d += timedelta(days=1)
+    if not out:
+        return ""
+    return (", ".join(out) if len(out) <= 3 else f"{len(out)} Sundays / holidays") + " skipped"
+
+
+def _xsplit(start, tv, tu, hol):
+    """[(date, used)] of the working-time walk fms_deadline makes, and its end."""
+    remaining = timedelta(seconds=round(fms_tat_hours(tv, tu) * 3600))
+    cur, parts = _to_working(start.replace(microsecond=0), hol), []
+    for _ in range(4000):
+        if remaining <= timedelta(0):
+            break
+        close = datetime.combine(cur.date(), _close_time(cur.date()))
+        used = min(remaining, close - cur)
+        parts.append((cur.date(), used))
+        remaining -= used
+        if remaining <= timedelta(0):
+            return parts, cur + used
+        cur = _next_working_start(cur.date() + timedelta(days=1), hol)
+    return parts, cur
+
+
+def _explain_working(base, tv, tu, hol, what, verb):
+    """(deadline, text) for base + TAT in working time (fms_deadline)."""
+    deadline = fms_deadline(base, tv, tu, hol)
+    head = f"{_xtat(tv, tu)} {what}"
+    base = base.replace(microsecond=0)
+    start = _to_working(base, hol)
+    bits = [f"{verb} {_xw(base)}"]
+    why = _xoff_reason(base, hol)
+    if start != base and why:
+        bits[0] += f", {why}, so the clock starts {_xw(start)}"
+    parts, end = _xsplit(base, tv, tu, hol)
+    if end == deadline and 1 < len(parts) <= 3:
+        bits.append(", ".join(f"{_xdur(u)} on {_xd(d)}" for d, u in parts))
+    elif end == deadline and len(parts) > 3:
+        bits.append(f"spread over {len(parts)} working days")
+    skip = _xskipped(start.date(), deadline.date(), hol)
+    if skip:
+        bits.append(skip)
+    return deadline, f"{head} ({'; '.join(bits)})"
+
+
+def _xroll(target, d, hol):
+    if d == target:
+        return ""
+    why = "a holiday" if target in hol else "a Sunday"
+    return f"; {_xd(target)} is {why}, so the next working day"
+
+
+def _xat(d, at):
+    t = _as_time(at)
+    return f"at {_clamp_time(d, t):%H:%M}" if t else "at closing time"
+
+
+def _explain_rule(step, now, created_at, anchor_time, slot, hol, anchor_label=None):
+    """(raw deadline before the floor, text) for the step's own deadline_rule;
+    each branch calls the function fms_step_deadline calls, with its inputs."""
+    rule = (step.get("deadline_rule") or "after_previous").lower()
+    tv, tu = step.get("tat_value"), step.get("tat_unit") or "hours"
+    period = _as_date(slot) or now.date()
+    if rule == "fixed_time":
+        fixed = _as_time(step.get("fixed_time")) or CLOSE_WEEKDAY
+        out = fms_fixed_deadline(now, tv, tu, step.get("fixed_time"), hol)
+        if str(tu or "hours").lower() == "hours" and fms_tat_hours(tv) > 0:
+            return out, (f"{_xtat(tv, tu)} after this step started ({_xw(now)}), "
+                         f"then the next {fixed:%H:%M}")
+        n = int(math.ceil(float(tv or 0) - 1e-9)) if tv else 0
+        late = not (_working_day(now.date(), hol)
+                    and now <= datetime.combine(now.date(), _clamp_time(now.date(), fixed)))
+        why = (f"; it started {_xw(now)}, " + (_xoff_reason(now, hol) or f"after {fixed:%H:%M}")
+               + ", so counting from the next working day") if late else f"; started {_xw(now)}"
+        days = (f"{n} working day{'' if n == 1 else 's'} after this step started"
+                if n > 0 else "the day this step started")
+        return out, f"{days}, at {_clamp_time(out.date(), fixed):%H:%M}{why}"
+    if rule == "calendar_days":
+        slot_based = str(step.get("deadline_anchor_step") or "").strip().lower() == "@slot"
+        base = period if slot_based else now.date()
+        out = fms_calendar_days_deadline(base, tv, step.get("fixed_time"), hol)
+        try:
+            n = int(math.ceil(float(tv or 0) - 1e-9))
+        except (TypeError, ValueError):
+            n = 0
+        target = base + timedelta(days=max(0, min(n, 3650)))
+        frm = (f"the task's period ({base:%d-%b-%Y})" if slot_based
+               else f"the day this step started ({_xd(base)})")
+        return out, (f"{n} calendar day{'' if n == 1 else 's'} after {frm}, "
+                     f"{_xat(out.date(), step.get('fixed_time'))}{_xroll(target, out.date(), hol)}")
+    if rule == "month_day":
+        out = fms_month_day_deadline(period, tv, step.get("fixed_time"), hol)
+        try:
+            n = int(float(tv or 1))
+        except (TypeError, ValueError):
+            n = 1
+        first = period.replace(day=1)
+        last = ((first.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)).day
+        target = first.replace(day=max(1, min(n, last)))
+        return out, (f"day {n} of {period:%b-%Y} (the task's period), "
+                     f"{_xat(out.date(), step.get('fixed_time'))}{_xroll(target, out.date(), hol)}")
+    if rule == "field_date":
+        base = anchor_time or now.date()
+        if isinstance(base, datetime):
+            base = base.date()
+        out = fms_field_date_deadline(base, tv, step.get("fixed_time"), hol)
+        try:
+            n = int(round(float(tv or 0)))
+        except (TypeError, ValueError):
+            n = 0
+        name = anchor_label or str(step.get("deadline_anchor_step") or "").lstrip("@").replace("_", " ") \
+            or "the form date"
+        if n < 0:
+            return out, f"{-n} day{'' if n == -1 else 's'} before {name} ({_xd(base)})"
+        rel = f"{n} working day{'' if n == 1 else 's'} after" if n else "on"
+        return out, f"{rel} {name} ({_xd(base)}), {_xat(out.date(), step.get('fixed_time'))}"
+    if rule == "after_raise":
+        return _explain_working(created_at or now, tv, tu, hol, "after the task was raised", "raised")
+    if rule == "after_step":
+        anc = str(step.get("deadline_anchor_step") or "").strip()
+        if anchor_time:
+            return _explain_working(anchor_time, tv, tu, hol, f"after step {anc} was done", f"{anc} done")
+        return _explain_working(now, tv, tu, hol, "after this step started", "started")
+    return _explain_working(now, tv, tu, hol, "after the previous step", "done")
+
+
+def fms_deadline_explain(step, now, created_at=None, anchor_time=None, slot=None,
+                         holidays=None, stored=None, via_tats=(), rework_tat=None,
+                         anchor_label=None):
+    """(deadline, "Due <when> — <why>") for a task that entered `step` at
+    `now` (the inputs fms_enter_deadline / fms_step_deadline take; via_tats =
+    [(tat_value, tat_unit)] of the arrows it may have come along, rework_tat
+    = (value, unit) when the step has a rework TAT).  Pure.
+
+    With `stored` (the task's planned_end_time) the explanation whose
+    deadline equals it (to the minute) is chosen; none does -> (stored,
+    "Due <when> (<rule> <n> <unit>)").  Without it the engine's own order
+    is used: arrow TAT, else rework TAT, else the step's rule."""
+    hol = fms_holidays() if holidays is None else holidays
+    rule = (step.get("deadline_rule") or "after_previous").lower()
+    tv, tu = step.get("tat_value"), step.get("tat_unit") or "hours"
+
+    def fallback(when):
+        if rule == "month_day":
+            tat = f"day {_xnum(tv)}"
+        else:
+            unit = str(tu or "hours").lower()
+            tat = f"{_xnum(tv)} {unit[:-1] if _xnum(tv) == '1' and unit.endswith('s') else unit}"
+        return when, f"Due {_xw(when)} (rule: {_RULE_WORDS.get(rule, rule.replace('_', ' '))}, {tat})"
+
+    if now is None:
+        return fallback(stored) if isinstance(stored, datetime) else (None, "")
+    now = now.replace(microsecond=0)
+    cands = []
+    for et in via_tats or ():
+        try:
+            d, why = _explain_working(now, et[0], et[1], hol, "after the previous step", "done")
+            cands.append((d, why + " — this route's own TAT"))
+        except FmsError:
+            pass
+    if rework_tat is not None:
+        try:
+            d, why = _explain_working(now, rework_tat[0], rework_tat[1], hol,
+                                      "after it came back for rework", "came back")
+            cands.append((d, why + " — the rework TAT"))
+        except FmsError:
+            pass
+    try:
+        raw, why = _explain_rule(step, now, created_at, anchor_time, slot, hol, anchor_label)
+        final = fms_step_deadline(step, now, created_at=created_at, anchor_time=anchor_time,
+                                  holidays=hol, slot=slot)
+        if final != raw:
+            fd = step.get("floor_month_day")
+            why = (f"not before day {_xnum(fd)} of the month for this step "
+                   f"(by its own rule, {why}, it would be due {_xw(raw)})")
+        cands.append((final, why))
+    except FmsError:
+        pass
+    if isinstance(stored, datetime):
+        stored = stored.replace(microsecond=0)
+        for d, why in cands:
+            if abs(d - stored) <= _EXPLAIN_TOL:
+                return stored, f"Due {_xw(stored)} — {why}"
+        return fallback(stored)
+    if not cands:
+        return None, ""
+    d, why = cands[0]
+    return d, f"Due {_xw(d)} — {why}"
+
+
+def fms_task_deadline_explain(defn, task, updates, values=None, holidays=None):
+    """The explanation line for a task's CURRENT deadline, from its tasks row
+    (_norm_task), its task_updates rows (oldest first) and its form values:
+    when it entered its step (the last update into it), the arrow it came
+    along, the anchor step's completion, the slot.  "" when the task has no
+    deadline of its own (closed, waiting, a system step).  Pure but for the
+    cached holiday calendar."""
+    if not task:
+        return ""
+    code = str(task.get("current_stage") or "").strip()
+    st = (defn.get("steps") or {}).get(code)
+    stored = task.get("planned_end_time")
+    status = task.get("status")
+    if (not st or not isinstance(stored, datetime) or not fms_is_work_step(st)
+            or status in fms_done_statuses(defn) or status in (WAITING_STATUS, defn.get("wait_status"))):
+        return ""
+    entered, frm = None, None
+    for u in updates or []:
+        to = str(_get(defn, "task_updates", u, "to_stage", u.get("to_stage")) or "").strip()
+        at = _get(defn, "task_updates", u, "actual_time")
+        if to == code and isinstance(at, datetime) and (entered is None or at >= entered):
+            entered = at
+            frm = str(_get(defn, "task_updates", u, "from_stage", u.get("from_stage")) or "").strip()
+    if entered is None and not updates and isinstance(task.get("created_at"), datetime):
+        entered = task["created_at"]             # no history: it entered at raise
+    rule = (st.get("deadline_rule") or "after_previous").lower()
+    anchor, label = None, None
+    if rule == "field_date":
+        anchor = fms_field_date_value(defn, st.get("deadline_anchor_step"), task, values)
+        key = str(st.get("deadline_anchor_step") or "").lstrip("@")
+        label = next((f.get("label") for fs in (defn.get("forms") or {}).values() for f in fs
+                      if f.get("field_key") == key and f.get("label")), None)
+    elif rule == "after_step" and entered is not None:
+        anc = str(st.get("deadline_anchor_step") or "").strip()
+        for u in updates or []:
+            fr = str(_get(defn, "task_updates", u, "from_stage", u.get("from_stage")) or "").strip()
+            at = _get(defn, "task_updates", u, "actual_time")
+            if anc and fr == anc and isinstance(at, datetime) and at <= entered + timedelta(seconds=5) \
+                    and (anchor is None or at > anchor):
+                anchor = at
+    via = [(e["tat_value"], e.get("tat_unit") or "hours")
+           for e in (defn.get("edges") or {}).get(frm or "", [])
+           if e.get("to") == code and e.get("tat_value") is not None]
+    rework = ((st["rework_tat_value"], st.get("rework_tat_unit") or "hours")
+              if st.get("rework_tat_value") is not None else None)
+    slot = fms_task_slot(values, task.get("task_name"), task.get("created_at"))
+    try:
+        return fms_deadline_explain(st, entered, created_at=task.get("created_at"),
+                                    anchor_time=anchor, slot=slot, holidays=holidays,
+                                    stored=stored, via_tats=via, rework_tat=rework,
+                                    anchor_label=label)[1]
+    except Exception:                            # noqa: BLE001 - a hint, never an error
+        log.exception("deadline explanation %s #%s", defn.get("fms_key"), task.get("task_id"))
+        return ""
+
+
+def fms_deadline_note(task_db, task_id, stage=None):
+    """fms_task_deadline_explain for a task known only by its schema and id
+    (the step mails, mailsystem.py): reads the definition the task runs on,
+    its row, updates and values.  "" when it is not an engine FMS or anything
+    fails."""
+    try:
+        base = fms_def_for_stage(task_db, stage) if stage else fms_def_by_db(task_db)
+        if not base or not (base.get("cols") or {}).get("task_updates"):
+            return ""
+        conn = _conn(REG)
+        try:
+            with conn.cursor() as cur:
+                ver = _task_version(cur, base, task_id)
+                defn = base if ver in (None, base["version"]) else (fms_def(base["fms_key"], ver) or base)
+                task = _fetch_task(cur, defn, task_id, visible_only=False)
+                if not task:
+                    return ""
+                values = _task_values(cur, defn, task_id)
+                order = _col(defn, "task_updates", "update_id") or _col(defn, "task_updates", "actual_time")
+                cur.execute(f"SELECT * FROM {_qt(defn, 'task_updates')} WHERE `{_tu_key(defn)[0]}` = %s"
+                            + (f" ORDER BY `{order}`" if order else ""), (task_id,))
+                updates = cur.fetchall()
+        finally:
+            conn.close()
+        return fms_task_deadline_explain(defn, task, updates, values)
+    except Exception:                            # noqa: BLE001
+        log.exception("deadline note %s #%s", task_db, task_id)
+        return ""
+
+
 # ══════════════════════════════════════════════════════════════════════════
 #  COLUMN MAP
 # ══════════════════════════════════════════════════════════════════════════
@@ -6683,6 +7024,7 @@ def _dashboard_rows(defn, tasks, emp):
     rf = [f for f in rf if not _is_attachment_field(f)]
     tf = _type_field(defn)
     now = datetime.now()
+    hol = fms_holidays()
     rows = []
     for t in tasks:
         key = str(t["task_id"])
@@ -6742,7 +7084,11 @@ def _dashboard_rows(defn, tasks, emp):
         pending = status not in fms_done_statuses(tdefn)
         can_act = _can_act(tdefn, t, emp)
         pet = t["planned_end_time"]
+        # "Why is it due then?" (tooltip on the deadline)
+        dnote = fms_task_deadline_explain(tdefn, t, ext["updates"].get(key, []), vals, hol) \
+            if pending and pet else ""
         rows.append({
+            "deadline_note": dnote,
             "task": t,
             "display_id": fms_display_id(defn, t["task_id"], vals),
             "defn": tdefn,
@@ -7561,6 +7907,7 @@ def task_detail(fms_key, task_id):
                            fields=step_fields, can_act=can_act, designer=designer,
                            prefill=fms_step_prefill(step_fields, task["raw"]),
                            hidden=hidden, doer_name=doer_name,
+                           deadline_note=fms_task_deadline_explain(defn, task, raw, values),
                            employees=_employees_if(step_fields), projects=_projects_safe(),
                            **{**_common(base, emp), "defn": defn,
                               "journey_base": _journey_url(defn, task_id)})
