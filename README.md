@@ -140,6 +140,63 @@ writes off. The FMS Engine and HRMS policy run in-process from `vendor/`;
 refresh them with `tools/sync_vendor.sh` after those portals change
 (`vendor/SOURCE_COMMIT` records the source commit).
 
+## Scheduled messages (opt-in)
+
+Each is off until its flag is set to `1`. They go out with normal priority
+(after the bot's answers), once per person per day, and only read data: a
+reply goes through the same summary + YES as any other change.
+
+**My Day** (`features/my_day.py`), Mon–Sat from 09:15 IST. One WhatsApp per
+person with everything pending today: checklist items due today, open
+delegations due today or overdue, tickets they solve that are due or overdue,
+FMS / MOM steps due today or overdue (the Master Pending list), and Sign Desk
+files waiting for them. Overdue first, then by time, numbered
+(`3. 15:00 PO approval (FMS Purchase)`). A reply like "done 1 3" or "need more
+time on 2 till 22 Dec" is mapped to the numbers by `my_day_reply`, which
+stages the existing change (checklist done, delegation complete / revise,
+ticket close / extend, FMS step submit, MOM done / revise); only one change
+waits for YES at a time, so the rest follow after it. "DONE ALL" still marks
+today's checklist.
+With `CHECKLIST_NUDGE` also on, My Day replaces the 09:30 checklist nudge for
+everyone it reaches (the nudge waits until My Day has run and skips those
+numbers); people outside My Day's audience still get the nudge.
+
+| Env | Meaning |
+|---|---|
+| `MY_DAY=1` | turn it on |
+| `MY_DAY_CODES` | pilot allow-list of employee codes (comma-separated) |
+| `MY_DAY_AUDIENCE` | `users` (default: messaged the bot in the last 30 days) or `all` |
+| `MY_DAY_MAX` | at most this many messages a day (default 300) |
+
+**Sign Desk morning list with links** (`features/sign_desk.py`, job
+`signdesk_reminder`), Mon–Sat 10:00 IST. With `SIGNDESK_MORNING_LINKS=1`:
+
+* each signer (Reporting Doer) gets every file waiting for his signature, each
+  with a fresh private "view & sign" link: a `sign_desk_wa_link` row on his
+  number, 72 hours, only the token's hash stored, as the portal's
+  `_whatsapp_signer` creates it;
+* his EA gets a copy with **her own** link rows (`detail` "EA copy to …"),
+  plus the files waiting for her review. The EA is the request's reviewing EA,
+  else the first EA mapped to the signer, and only an EA mapped to that signer
+  (the links sign as the director). No one else ever gets a link.
+
+Links need write access (the deployed bot); without it the plain list goes.
+`SIGNDESK_REMINDER=1` alone keeps the old plain list (references + portal link).
+
+**Mid-week EM preview** (`features/em_weekly.py`, job `em_midweek_wa`),
+Wednesday 17:00 IST: "Your EM score so far this week: X% (WND) / Y% on-time",
+from tasks due Monday to today with the same approximation as the Saturday EM
+message (Checklist, Delegation, Support Tickets; a (-)Score entered by
+management replaces it), and the tasks still due before Sunday. People with
+nothing this week get no message.
+
+| Env | Meaning |
+|---|---|
+| `EM_MIDWEEK=1` | turn it on |
+| `EM_MIDWEEK_CODES` | pilot allow-list |
+| `EM_MIDWEEK_AUDIENCE` | `users` (default) or `all` |
+| `EM_MIDWEEK_MAX` | at most this many messages (default 300) |
+
 ## Setup
 
 1. **WhatsApp API key.** In the gateway portal

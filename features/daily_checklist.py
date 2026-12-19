@@ -11,7 +11,8 @@ open delegations / tickets into today (open_carry), but NOT checklist items
 (tasks._checklist has no carry), so the backlog must be asked as a range.
 
 JOB checklist_nudge (OFF unless CHECKLIST_NUDGE=1): Monday to Saturday from
-09:30 IST, one WhatsApp to each person with open checklist items today,
+09:30 IST (with MY_DAY on, My Day replaces it for the people it reaches: see
+features/my_day.py), one WhatsApp to each person with open checklist items today,
 numbered, ending "Reply DONE ALL or the numbers". The numbered ids are kept
 per number (store "nudge.checklist.<last 10 digits>"), so the reply goes
 through the normal model: daily_checklist_nudge_done maps "DONE ALL" / "1 3"
@@ -86,6 +87,10 @@ def nudge_done(scope, phone, all_=False, numbers=None):
                 "note": "No morning checklist message was sent to this number today. Use get_tasks "
                         "(source='checklist', period='today') and the ids from it."}
     ids = [str(i) for i in n.get("ids") or []]
+    if not all_ and n.get("by") == "my_day":
+        # The morning message today was My Day: its numbers are My Day's.
+        from features import my_day
+        return my_day.reply(scope, phone, numbers, "done")
     if not all_:
         nums = [int(x) for x in (numbers or [])]
         if not nums:
@@ -159,8 +164,17 @@ def _recent_bot_users(days=30):
 
 
 def nudge_when(now):
-    """Mon-Sat, 09:30 to 10:29 IST (runs once a day: scheduler key)."""
-    return _flag("CHECKLIST_NUDGE") and now.weekday() != 6 and (9, 30) <= (now.hour, now.minute) < (10, 30)
+    """Mon-Sat, 09:30 to 10:29 IST (runs once a day: scheduler key). With My
+    Day on (features.my_day), it waits until My Day has run, and then skips
+    everyone My Day reached (My Day writes this nudge's store key)."""
+    if not (_flag("CHECKLIST_NUDGE") and now.weekday() != 6 and (9, 30) <= (now.hour, now.minute) < (10, 30)):
+        return False
+    try:
+        from features import my_day
+        return not my_day.holds_nudge(now)
+    except Exception:  # noqa: BLE001 - My Day missing or broken: the nudge still goes
+        log.exception("checklist nudge: My Day check failed")
+        return True
 
 
 def _open_today(day):
