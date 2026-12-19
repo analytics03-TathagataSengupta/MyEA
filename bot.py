@@ -404,7 +404,7 @@ def _answer(msg, wa_key, phone, kind, invoked, group=None):
         text = "(The asker sent only the tag, no question.)"
     quoted = (msg.get("quoted") or {}).get("text")
     if quoted:
-        text = f"(Replying to: \"{quoted[:300]}\")\n{text}"
+        text = f"(Replying to: \"{quoted[:1000]}\")\n{text}"
 
     # A confirmation for a pending action is decided here, not by the model:
     # only a plain yes saves anything.
