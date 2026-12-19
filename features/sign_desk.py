@@ -557,14 +557,21 @@ def _phone_of(cur, code):
     return ""
 
 
-def _new_wa_link(cur, r, signer, phone, actor):
+def _new_wa_link(cur, r, signer, phone, actor, detail=None):
     """A view & sign link row exactly like _whatsapp_signer (:590): only the
-    token's sha256 is stored; the link works WA_LINK_HOURS or until decided."""
+    token's sha256 is stored; the link works WA_LINK_HOURS or until decided.
+    `detail` as the portal's EA copy row (:612, "EA copy to <code>")."""
     token = secrets.token_urlsafe(32)
     now = _now()
     th = hashlib.sha256(token.encode()).hexdigest()
-    cur.execute(f"INSERT INTO {DB}.sign_desk_wa_link (token_hash, req_id, signer_code, phone, created_at, expires_at) "
-                f"VALUES (%s,%s,%s,%s,%s,%s)", (th, r["id"], signer, phone, now, now + timedelta(hours=WA_LINK_HOURS)))
+    if detail is None:
+        cur.execute(f"INSERT INTO {DB}.sign_desk_wa_link (token_hash, req_id, signer_code, phone, created_at, "
+                    f"expires_at) VALUES (%s,%s,%s,%s,%s,%s)",
+                    (th, r["id"], signer, phone, now, now + timedelta(hours=WA_LINK_HOURS)))
+    else:
+        cur.execute(f"INSERT INTO {DB}.sign_desk_wa_link (token_hash, req_id, signer_code, phone, created_at, "
+                    f"expires_at, detail) VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                    (th, r["id"], signer, phone, now, now + timedelta(hours=WA_LINK_HOURS), str(detail)[:500]))
     return f"{config.INTRASITE_URL}/sign_desk/wa/{token}", th
 
 
@@ -920,9 +927,58 @@ TOOLS = [
 ]
 
 
-# ── scheduled reminder: OFF unless SIGNDESK_REMINDER=1 ─────────────────────
+# ── open requests by person (the reminder and features.my_day) ─────────────
+def open_requests():
+    """Every request waiting on someone: status ea or director."""
+    return tasks._q(f"SELECT {_COLS} FROM {DB}.sign_desk_request WHERE status IN ('ea','director') "
+                    "ORDER BY created_at", limit=400)
+
+
+def waiting_for(codes, rows):
+    """(to_sign, to_review) among `rows` for a person holding `codes`: to sign
+    when they are the signer (any code of the Reporting Doer), to review when
+    they are an EA of the signer (the portal's lists, api_requests :904)."""
+    codes = {str(c).upper() for c in codes}
+    sign = [r for r in rows if r.get("status") == "director" and codes & _codes_of(r.get("director_code"))]
+    review = [r for r in rows if r.get("status") == "ea" and codes & set(_eas_of(r.get("director_code")))]
+    return sign, review
+
+
+def _ea_copy_to(r):
+    """The EA who gets the copy WITH a link, as _whatsapp_signer (:603) picks
+    her: the request's reviewing EA, else the first EA mapped to the signer.
+    Stricter than the portal: only an EA mapped to this signer (a link signs
+    as the signer), and never the signer himself."""
+    group = _codes_of(r.get("director_code"))
+    mapped = [e for e, ds in access.PC_DIRECTOR_EAS.items() if group & {str(x).upper() for x in ds}]
+    ea = str(r.get("ea_code") or "").strip().upper()
+    if ea not in mapped:
+        ea = mapped[0] if mapped else ""
+    return "" if (not ea or ea in group) else ea
+
+
+# ── scheduled reminder: OFF unless SIGNDESK_REMINDER=1 or SIGNDESK_MORNING_LINKS=1 ──
+# Mon-Sat 10:00 IST. SIGNDESK_REMINDER alone: the plain list (refs + portal
+# link) to each signer and EA. SIGNDESK_MORNING_LINKS=1 (needs write access):
+# a fresh private view & sign link per file to the signer, the EA's copy with
+# her own links, and her review list (_morning_links below).
+# ── scheduled reminder: OFF unless SIGNDESK_REMINDER=1 or SIGNDESK_MORNING_LINKS=1 ──
+# Mon-Sat 10:00 IST. SIGNDESK_REMINDER alone: the plain list (refs + portal
+# link) to each signer and EA. SIGNDESK_MORNING_LINKS=1 (needs write access):
+# a fresh private view & sign link per file to the signer, the EA's copy with
+# her own links, and her review list (_morning_links below).
+def _env_on(name):
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _links_on():
+    """SIGNDESK_MORNING_LINKS=1: the 10:00 list carries a fresh view & sign
+    link per file, and the EA gets her copy with her own links."""
+    return _env_on("SIGNDESK_MORNING_LINKS")
+
+
 def _reminder_on():
-    return os.environ.get("SIGNDESK_REMINDER", "").strip().lower() in ("1", "true", "yes", "on")
+    return _env_on("SIGNDESK_REMINDER") or _links_on()
 
 
 def _reminder_when(now):
@@ -934,9 +990,13 @@ def _reminder_run(now):
     files waiting on them."""
     if not _reminder_on():
         return
-    rows = tasks._q(f"SELECT {_COLS} FROM {DB}.sign_desk_request WHERE status IN ('ea','director') "
-                    "ORDER BY created_at", limit=400)
+    rows = open_requests()
     names = _names(rows)
+    if _links_on():
+        import writes
+        if writes.enabled():
+            return _morning_links(now, rows, names)
+        log.warning("sign desk morning links: no write access here; sending the plain list")
     todo = {}
     for r in rows:
         who = [r["director_code"]] if r["status"] == "director" else _eas_of(r["director_code"])
@@ -949,6 +1009,145 @@ def _reminder_run(now):
                          f"{'to sign' if r['status'] == 'director' else 'to review'})")
         lines.append(_link())
         _tell([code], "\n".join(lines), f"sd-remind-{now:%Y%m%d}")
+
+
+MORNING_MAX = 15                          # files with a link in one message
+
+
+def _first(name):
+    return (" " + str(name).split()[0].title()) if str(name or "").split() else ""
+
+
+def _doc_lines(k, r, names, link, signer=None):
+    out = [f"{k}. *{r['subject']}*  ({r['id']})",
+           f"   From: {names.get(r['sender_code'], r['sender_code'])}"
+           + (f" · for {signer}" if signer else "")
+           + (f" · needed by {_fmt(r['due_date'], False)}" if r.get("due_date") else "")]
+    if r.get("ea_code") and r.get("ea_remarks"):
+        out.append(f"   EA: {str(r['ea_remarks'])[:150]}")
+    out.append(f"   View & sign: {link}")
+    return out
+
+
+def morning_signer_text(name, items):
+    """items: [(row, link, names)]"""
+    lines = [f"*Sign Desk - {len(items)} file(s) waiting for your signature*", f"Good morning{_first(name)}.", ""]
+    for k, (r, link, names) in enumerate(items[:MORNING_MAX], 1):
+        lines += _doc_lines(k, r, names, link)
+    if len(items) > MORNING_MAX:
+        lines.append(f"…and {len(items) - MORNING_MAX} more in Sign Desk: {_link()}")
+    lines += ["", f"Each link is only for you and works for {WA_LINK_HOURS} hours. All files: {_link()}"]
+    return "\n".join(lines)
+
+
+def morning_ea_text(name, copies, reviews):
+    """copies: [(row, link, names, signer_name)]; reviews: [(row, names, signer_name)]"""
+    lines = [f"*Sign Desk - your morning list (EA)*", f"Good morning{_first(name)}."]
+    if copies:
+        lines += ["", f"*Waiting for signature ({len(copies)}), copy for you:*"]
+        for k, (r, link, names, signer) in enumerate(copies[:MORNING_MAX], 1):
+            lines += _doc_lines(k, r, names, link, signer)
+        if len(copies) > MORNING_MAX:
+            lines.append(f"…and {len(copies) - MORNING_MAX} more in Sign Desk: {_link()}")
+        signers = sorted({c[3] for c in copies})
+        lines.append(f"These links sign as {', '.join(signers)} and work for {WA_LINK_HOURS} hours: "
+                     "do not forward them.")
+    if reviews:
+        lines += ["", f"*Waiting for your review ({len(reviews)}):*"]
+        for r, names, signer in reviews[:MORNING_MAX]:
+            lines.append(f"- {r['id']}: {r['subject']} (from {names.get(r['sender_code'], r['sender_code'])}, "
+                         f"for {signer}) {_link(r['id'])}")
+        if len(reviews) > MORNING_MAX:
+            lines.append(f"…and {len(reviews) - MORNING_MAX} more: {_link()}")
+    return "\n".join(lines)
+
+
+def _morning_links(now, rows, names):
+    """The 10:00 list with links (SIGNDESK_MORNING_LINKS=1). One message per
+    number: to each signer, every file waiting for his signature with a fresh
+    private view & sign link (a sign_desk_wa_link row on HIS number, 72 h,
+    only the token's hash stored, as _whatsapp_signer :590); to each EA, the
+    copy of her signer's files with HER OWN link rows (detail "EA copy to
+    <code>", :612) plus the files waiting for her review. A link goes only to
+    the signer's number or his EA's. Returns [(code(s), outcome)]."""
+    import whatsapp
+    import writes
+    day = now.date()
+    sign_rows = [r for r in rows if r.get("status") == "director"]
+    review_rows = [r for r in rows if r.get("status") == "ea"]
+    signer_name = lambda r: names.get(str(r.get("director_code") or "").upper(), r.get("director_code"))  # noqa: E731
+    want = {}                         # code -> {"sign": [rows], "copy": [rows], "review": [rows]}
+    for r in sign_rows:
+        group = sorted(_codes_of(r["director_code"]))
+        who = str(r["director_code"]).upper() if str(r["director_code"]).upper() in group else group[0]
+        want.setdefault(who, {"sign": [], "copy": [], "review": []})["sign"].append(r)
+        ea = _ea_copy_to(r)
+        if ea:
+            want.setdefault(ea, {"sign": [], "copy": [], "review": []})["copy"].append(r)
+    for r in review_rows:
+        for ea in _eas_of(r["director_code"]):
+            want.setdefault(ea, {"sign": [], "copy": [], "review": []})["review"].append(r)
+    if not want:
+        return []
+    with writes.tx() as cur:
+        phones = {c: _phone_of(cur, c) for c in sorted(want)}
+    per = {}                          # phone -> merged lists (a person may hold two codes)
+    for c, w in sorted(want.items()):
+        ph = phones.get(c)
+        if not ph:
+            log.warning("sign desk morning: no WhatsApp number for %s", c)
+            continue
+        slot = per.setdefault(ph, {"codes": [], "sign": {}, "copy": {}, "review": {}})
+        slot["codes"].append(c)
+        for k in ("sign", "copy", "review"):
+            for r in w[k]:
+                slot[k].setdefault(r["id"], (r, c))
+    out = []
+    for ph, slot in sorted(per.items()):
+        for ref in list(slot["copy"]):        # his own copy already carries his link (portal: ea_phone != phone)
+            if ref in slot["sign"]:
+                slot["copy"].pop(ref)
+        if not (slot["sign"] or slot["copy"] or slot["review"]):
+            continue
+        links = []                            # (token_hash) to mark sent
+        sign_items, copies = [], []
+        try:
+            with writes.tx() as cur:
+                for ref, (r, _c) in slot["sign"].items():
+                    link, th = _new_wa_link(cur, r, r["director_code"], ph, None, "morning list")
+                    links.append(th)
+                    sign_items.append((r, link, names))
+                for ref, (r, c) in slot["copy"].items():
+                    link, th = _new_wa_link(cur, r, r["director_code"], ph, None, f"EA copy to {c} (morning list)")
+                    links.append(th)
+                    copies.append((r, link, names, signer_name(r)))
+        except Exception as exc:  # noqa: BLE001 - no links for this one; the rest still go
+            log.warning("sign desk morning: links not created for %s: %s", slot["codes"], exc)
+            out.append((",".join(slot["codes"]), f"failed: {str(exc)[:100]}"))
+            continue
+        reviews = [(r, names, signer_name(r)) for r, _c in slot["review"].values()]
+        me = slot["codes"][0]
+        texts = []
+        if sign_items:
+            texts.append(morning_signer_text(names.get(me, ""), sign_items))
+        if copies or reviews:
+            ea_code = next((c for c in slot["codes"] if c in access.PC_DIRECTOR_EAS), me)
+            texts.append(morning_ea_text(names.get(ea_code, ""), copies, reviews))
+        ok, detail = True, "morning list: sent by the Executive Assistant bot"
+        for i, t in enumerate(texts):
+            try:
+                whatsapp.send_text(ph, t, f"sd-morning-{day:%Y%m%d}-{ph[-10:]}-{i}", priority="normal")
+            except Exception as exc:  # noqa: BLE001
+                ok, detail = False, f"morning list not sent: {str(exc)[:150]}"
+        try:
+            with writes.tx() as cur:
+                for th in links:
+                    cur.execute(f"UPDATE {DB}.sign_desk_wa_link SET sent_ok=%s, detail=LEFT(CONCAT(COALESCE(detail,''), "
+                                f"'; ', %s), 500) WHERE token_hash=%s", (int(ok), detail[:400], th))
+        except Exception:  # noqa: BLE001
+            log.exception("sign desk morning: could not record the WhatsApp result")
+        out.append((",".join(slot["codes"]), "sent" if ok else detail))
+    return out
 
 
 JOBS = [features.Job("signdesk_reminder", _reminder_when, _reminder_run)]
