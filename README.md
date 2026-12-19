@@ -140,6 +140,27 @@ writes off. The FMS Engine and HRMS policy run in-process from `vendor/`;
 refresh them with `tools/sync_vendor.sh` after those portals change
 (`vendor/SOURCE_COMMIT` records the source commit).
 
+## Following up on people's work
+
+* **Process Change progress.** "Where is my process change 1065" gives the
+  stage timeline: the director's decision with remark, being changed in the FMS
+  (the `[PC-<id>]` delegation), FMS version published, signed flowchart &
+  annexure attached (`fms_signed_copy.pc_task_id`), completed (the delegation is
+  done). With `PC_STATUS_WA=1` (default off) the job `pc_status_wa` checks every
+  10 minutes and sends the requester one short WhatsApp per new stage (requests
+  from 1-Dec-2026; nothing for history on the first run; at most 40 a run).
+* **Replies to notices.** When someone replies to a portal notice (FMS step,
+  delegation, ticket, Sign Desk, Process Change, MOM, the morning checklist),
+  `notice_reply_lookup` reads the task reference out of the quoted text in code,
+  finds the task and names the matching step: "done" completes / submits, "more
+  time" revises / extends, "ok" / "noted" gets no reply. Nothing changes until
+  the person replies YES.
+* **Questions the bot can't answer** become a support ticket (owner,
+  19-Dec-2026): `prepare_unknown_ticket` drafts a ticket raised by the asker on
+  `UNKNOWN_TICKET_SOLVER` (default AR002251), due the next day 18:00, with the
+  asker's words and why the bot couldn't help; YES raises it. Not offered to the
+  owner. `UNKNOWN_TICKET=0` turns it off.
+
 ## Scheduled messages (opt-in)
 
 Each is off until its flag is set to `1`. They go out with normal priority
