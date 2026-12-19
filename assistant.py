@@ -545,10 +545,25 @@ class Answer:
         self.private = False       # group chat: send to the asker's own chat instead
 
 
+# Room for max-effort thinking plus the answer; large outputs must stream.
+MAX_OUT_TOKENS = 64000
+
+
+def _call(**kw):
+    """One model turn. Streams (get_final_message) so long max-effort turns do
+    not hit HTTP timeouts; a client without streaming (tests) uses create."""
+    m = _anthropic().beta.messages
+    if hasattr(m, "stream"):
+        with m.stream(**kw) as s:
+            return s.get_final_message()
+    return m.create(**kw)
+
+
 def _anthropic():
     global _client
     if _client is None:
-        _client = anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY or None, timeout=120, max_retries=2)
+        # Max effort can think for minutes: requests stream (_call) and may take up to 10 min.
+        _client = anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY or None, timeout=600, max_retries=2)
     return _client
 
 
@@ -762,9 +777,9 @@ def answer(scope, message_text, history, was_voice=False, invoked=False, phone=N
 
     effort = config.ANALYTICS_EFFORT if _ANALYTIC_RE.search(message_text or "") else config.CLAUDE_EFFORT
     for step in range(MAX_STEPS):
-        resp = _anthropic().beta.messages.create(
+        resp = _call(
             model=config.CLAUDE_MODEL,
-            max_tokens=16000,
+            max_tokens=MAX_OUT_TOKENS,
             system=_system(),
             tools=tools,
             messages=messages,
@@ -805,6 +820,12 @@ def answer(scope, message_text, history, was_voice=False, invoked=False, phone=N
             ans.private = bool(group and inp.get("private"))
             return done(ans)
 
+        if not calls and resp.stop_reason == "max_tokens":
+            # Thought until the output limit without answering: ask for the answer now.
+            messages.append({"role": "assistant", "content": resp.content})
+            messages.append({"role": "user", "content": [{"type": "text", "text": (
+                "You ran out of room. Call reply NOW with what you have, briefly, in the asker's language.")}]})
+            continue
         if not calls:
             # Ended in plain text without calling reply: use that text.
             text = "".join(b.text for b in resp.content if b.type == "text").strip()
