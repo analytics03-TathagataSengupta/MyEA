@@ -95,8 +95,13 @@ server.
 
 ### AI models
 
-* **Claude** (`claude-opus-5-5`, low effort) reads the question, calls the
-  task tools and writes the answer. Server-side refusal fallback is on.
+* **Claude** (`claude-opus-5-5`) reads the question, calls the task tools and
+  writes the answer. Effort is `CLAUDE_EFFORT` for chat and `ANALYTICS_EFFORT`
+  for analysis and reports (code defaults low / high; the deploy sets max).
+  Turns stream with room for 64k output tokens, and answers have no length
+  cap: long ones go out as numbered WhatsApp parts. Fast mode is on
+  (`CLAUDE_SPEED=fast`) and falls back to standard speed by itself.
+  Server-side refusal fallback is on.
 * **OpenAI** handles voice notes only:
   * speech-to-text with `gpt-4o-transcribe`, which handles code-mixed speech
   * the spoken reply, with `gpt-4o-mini-tts` as an Ogg/Opus voice note
@@ -125,6 +130,8 @@ code-defined statement after the yes. A prepared action expires after
 | PMS daily actual | the task's owner (`emp_id`); full access: anyone's | Fills day 1-7 of `PMS_PHE_2025_2026.First_Entry_From` and recomputes total and balance. A passed, never-filled day stays locked, except for the portal's PMS exception IDs. |
 | Process Sheet: Curing | supervisor; full access and the curing all-data users: any | Link 1 completion (type, tower in-charge), link 2 curing start, link 3 daily days. |
 | Process Sheet: QSH | tower in-charge or raiser; full access and QSH admins: any | Planned date → actual remarks → closure photos sent on WhatsApp (stored under `static/uploads/qsh/`) → Upload Done. Final approval stays on the portal. |
+| Process Change raise | everyone | FMS-type request with the WhatsApp file as the supporting document and the **Project** (required, from the form's own list: ALL PROJECTS or an FMS project), same INSERT as the portal. |
+| Exit transfer | full access | The portal's `transfer_employee_tasks.plan()`: every open task in every database, including open checklist rows and the recurring checklist items, and the login. The leaver's team (people whose HOD / Reporting Doer they are) is always listed; with `move_reportees` the receiver takes them over. |
 | Leave handover | HOD of the applicant | After a leave is applied, the HOD gets a WhatsApp listing the applicant's open checklist items in the leave window, open delegations due before the leave ends and open tickets they solve. The HOD replies with who takes over (or "skip"); after their yes the items move and both people are told. FMS steps are not moved. |
 
 Writes need the deployed bot (MySQL reachable with `MYSQL_*`); on a laptop the
@@ -156,8 +163,21 @@ refresh them with `tools/sync_vendor.sh` after those portals change
 5. **Check:**
    * `python cli.py check` checks the settings and both data sources.
    * `python cli.py schema` confirms every column the bot reads still exists.
+   * `python cli.py vendor` says whether `vendor/` is behind the portal code
+     (also part of `check`); then run `tools/sync_vendor.sh`.
    * The dashboard's **Test** page asks a question as any phone number
      without sending anything.
+
+**One number for everything.** Since 18-Dec-2026 every portal's WhatsApp
+notices (FMS steps, delegations, tickets, Sign Desk links...) also go out from
+this number. So:
+
+* the bot's answers and owner alerts are sent with `"priority": "high"`, which
+  the gateway (`sql/003_outbox_priority.sql`) sends before queued notices;
+* the send-queue alert fires only above `BOT_HEALTH_QUEUE_MAX` (200) waiting or
+  `BOT_HEALTH_QUEUE_AGE_MIN` (15) minutes;
+* replies to a notice reach the bot: a bare "ok" gets no answer, "done" / "need
+  more time" gets the matching step offered, still confirmed with a yes.
 
 Inbound messages are **polled** by default (`WA_INBOUND_MODE=poll`), so no
 public URL is needed. For webhooks:

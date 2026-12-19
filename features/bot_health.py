@@ -15,7 +15,10 @@ Checks, each alerted at most once an hour (store kv "health.alerted"):
                    our 10-minute samples (the API has no reconnect counter, and
                    number.status events would need a second event cursor), so
                    it can undercount, never overcount.
-  send_queue       gateway outbox has > 20 waiting or the oldest > 5 min
+  send_queue       gateway outbox has > BOT_HEALTH_QUEUE_MAX (200) waiting or the oldest
+                   > BOT_HEALTH_QUEUE_AGE_MIN (15) min. The number also carries every app's
+                   notifications (18-Dec-2026), so bursts are normal; the bot's own
+                   replies go out first (priority high).
   poller           this app's poller is not running, or failing for > 5 min
   errors           >= BOT_HEALTH_MAX_ERRORS (3) 'error' outcomes in 30 min
   late             >= BOT_HEALTH_LATE_COUNT (2) messages that arrived >= 10 min
@@ -40,6 +43,7 @@ Env (both default ON, since they only ever message the owner):
   BOT_DAILY_DIGEST=1     the morning digest
   BOT_HEALTH_MAX_RECONNECTS=3  BOT_HEALTH_MAX_ERRORS=3  BOT_HEALTH_LATE_COUNT=2
   BOT_HEALTH_STUCK_MIN=10      BOT_HEALTH_QUIET_H=2     BOT_HEALTH_WORK_HOURS=10-19
+  BOT_HEALTH_QUEUE_MAX=200     BOT_HEALTH_QUEUE_AGE_MIN=15
 """
 
 import logging
@@ -130,8 +134,9 @@ def check_gateway(now_ts):
     except Exception:  # noqa: BLE001 - status already answered; health is extra
         h = {}
     q = h.get("queue") or {}
-    if (q.get("size") or 0) > 20 or (q.get("oldestSeconds") or 0) > 300:
-        out.append(("send_queue", f"{q.get('size') or 0} replies waiting to be sent (oldest "
+    if (q.get("size") or 0) > _int("BOT_HEALTH_QUEUE_MAX", 200) or \
+            (q.get("oldestSeconds") or 0) > 60 * _int("BOT_HEALTH_QUEUE_AGE_MIN", 15):
+        out.append(("send_queue", f"{q.get('size') or 0} messages waiting to be sent (oldest "
                                   f"{int((q.get('oldestSeconds') or 0) // 60)} min). Check: bot phone connection."))
     return out
 
@@ -199,7 +204,7 @@ def _send(text, tag):
     sent = 0
     for to in oa.owner_phones():
         try:
-            whatsapp.send_text(to, text, f"ea-health-{tag}-{to[-10:]}"[:190])
+            whatsapp.send_text(to, text, f"ea-health-{tag}-{to[-10:]}"[:190], priority="high")
             sent += 1
         except Exception as exc:  # noqa: BLE001 - the gateway itself may be the problem
             log.warning("health alert to %s… failed: %s", to[-10:-6], exc)

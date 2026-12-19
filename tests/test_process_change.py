@@ -23,6 +23,8 @@ def _db(row=None, extra=None):
             {"Department": "Civil", "Reporting_DOER_id": "AR000582", "director": "Ajay Kumar Shroff", "name": "Me"}],
         "TRIM(Reporting_DOER_id) AS director": [{"Department": "Civil", "director": "AR000582"}],
         "FROM alcovedb_2024.fms_definition": [],
+        "FROM alcovedb_2024.fms_project": [{"project_name": "NEW KOLKATA - SANGAM"},
+                                           {"project_name": "NEW KOLKATA - TRIVENI"}],
     }
     routes.update(extra or {})
     return FakeDB(routes)
@@ -84,13 +86,18 @@ class ProcessChangeTests(unittest.TestCase):
         with patch_all(db) as sent, \
                 mock.patch("whatsapp.download_media", return_value=(b"data", "application/pdf")), \
                 mock.patch("attachments._client", return_value=(s3, {"bucket": "b", "prefix": ""})):
-            args = {"fms_name": "Task Creation FMS", "problem": "p", "solution": "s"}
+            args = {"fms_name": "Task Creation FMS", "problem": "p", "solution": "s", "project": "sangam"}
             with self.assertRaises(tasks.ScopeError):
                 pc.run(scope("AR002273"), PHONE, "prepare_process_change_raise", args, new_state())
             with self.assertRaises(tasks.ScopeError):
                 pc.run(scope("AR002273"), PHONE, "prepare_process_change_raise", dict(args, solution=""), new_state())
             sent["store"]["media." + PHONE] = {"msg": {}, "at": time.time(), "name": "proof sheet.pdf"}
+            for bad in ("", "new kolkata", "nowhere"):        # missing, ambiguous, unknown project
+                with self.assertRaises(tasks.ScopeError):
+                    pc.run(scope("AR002273"), PHONE, "prepare_process_change_raise", dict(args, project=bad),
+                           new_state())
             res = pc.run(scope("AR002273"), PHONE, "prepare_process_change_raise", args, new_state())
+            self.assertIn("Project: NEW KOLKATA - SANGAM", res["summary"])
             self.assertIn("new_task_creation_fms", res["summary"])
             p = sent["store"]["pending." + PHONE]
             msg = features.execute(p["action"], p["params"], p["actor"], PHONE)
@@ -98,6 +105,7 @@ class ProcessChangeTests(unittest.TestCase):
         ins = next(p for s, p in db.writes if s.startswith("INSERT INTO process_change_request_form.tasks"))
         self.assertEqual(ins[:4], ("AR002273", "Civil", "AR000582", "AR002273"))
         self.assertTrue(ins[7].endswith("_proof_sheet.pdf"))
+        self.assertEqual(ins[-1], "NEW KOLKATA - SANGAM")
         self.assertTrue(s3.put_object.call_args.kwargs["Key"].startswith("static/fms_uploads/"))
         tag = next(p for s, p in db.writes if "SET fms_keys" in s)
         self.assertEqual(tag, ("new_task_creation_fms", 1))

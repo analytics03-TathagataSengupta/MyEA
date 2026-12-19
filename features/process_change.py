@@ -46,7 +46,7 @@ _DIRECTOR = ("COALESCE(NULLIF(CONVERT(m.Reporting_DOER_id USING utf8mb4) COLLATE
              "CONVERT(t.reporting_director_emp_id USING utf8mb4) COLLATE utf8mb4_0900_ai_ci)")
 _SELECT = (f"SELECT t.task_id, t.submit_emp_id, t.specialization, "
            f"alcovedb_2024.emp_name(t.submitted_by) AS raised_by, "
-           f"COALESCE(NULLIF(m.Department, ''), t.department) AS department, "
+           f"COALESCE(NULLIF(m.Department, ''), t.department) AS department, t.project, "
            f"alcovedb_2024.emp_name({_DIRECTOR}) AS reporting_director, {_DIRECTOR} AS reporting_director_emp_id, "
            f"t.checklist_requirement, t.nature_of_change, t.fms_name, t.fms_keys, t.problem, t.solution, "
            f"t.current_stage, t.status, t.decision, t.decision_remark, alcovedb_2024.emp_name(t.decision_by) AS decided_by, "
@@ -136,7 +136,7 @@ def _view(r, full=False):
         out["problem"] = (r.get("problem") or "")[:600 if full else 160]
         out["solution"] = (r.get("solution") or "")[:600 if full else 160]
     if full:
-        out.update(department=r.get("department"), fms_keys=r.get("fms_keys"),
+        out.update(department=r.get("department"), project=r.get("project"), fms_keys=r.get("fms_keys"),
                    decision_remark=r.get("decision_remark"),
                    files=[label for col, label in _FILE_COLS if str(r.get(col) or "").strip()],
                    link=f"{config.INTRASITE_URL}/dashboard_process_change")
@@ -236,7 +236,7 @@ def _pdf(r):
     import pdf_report
     v = _view(r, full=True)
     rows = [[k.replace("_", " ").title(), str(v.get(k) or "")] for k in
-            ("type", "about", "raised_by", "department", "on", "reporting_director", "status", "decision",
+            ("type", "about", "raised_by", "department", "project", "on", "reporting_director", "status", "decision",
              "decision_remark")
             if v.get(k)]
     secs = [{"heading": "Request", "table": {"columns": ["Field", "Value"], "rows": rows}}]
@@ -277,7 +277,35 @@ def _get(scope, args, state):
     return out
 
 
-# ── raise (FMS kind), create_task_process_change (APP.py:21986) ───────────
+# ── raise (FMS kind), create_task_process_change (APP.py:22047) ───────────
+PC_ALL_PROJECTS = "ALL PROJECTS"        # APP.py PC_ALL_PROJECTS
+
+
+def _project_options():
+    """The form's Project list (APP.py _pc_project_options): ALL PROJECTS, then
+    the visible FMS projects in their sort order. Required since 17-Dec-2026."""
+    rows = tasks._q("SELECT project_name FROM alcovedb_2024.fms_project WHERE is_view = 1 "
+                    "ORDER BY sort, project_name", limit=200)
+    names = [str(r.get("project_name") or "").strip() for r in rows]
+    return [PC_ALL_PROJECTS] + [n for n in names if n and n != PC_ALL_PROJECTS]
+
+
+def _pick_project(text):
+    opts = _project_options()
+    want = re.sub(r"[^a-z0-9]+", " ", str(text or "").lower()).strip()
+    if not want:
+        raise tasks.ScopeError("Which project is this for? Choose one: " + "; ".join(opts))
+    norm = {o: re.sub(r"[^a-z0-9]+", " ", o.lower()).strip() for o in opts}
+    exact = [o for o, n in norm.items() if n == want]
+    if exact:
+        return exact[0]
+    near = [o for o, n in norm.items() if all(w in n.split() for w in want.split())]
+    if len(near) == 1:
+        return near[0]
+    raise tasks.ScopeError(("More than one project matches" if near else "Unknown project")
+                           + ". Choose one: " + "; ".join(near or opts))
+
+
 def _prepare_raise(scope, phone, args):
     import actions
     me = scope.me["emp_code"]
@@ -286,6 +314,7 @@ def _prepare_raise(scope, phone, args):
     solution = str(args.get("solution") or "").strip()
     if not fms_name or not problem or not solution:     # the form's FMS checks (process_change_dashboard.html:1299)
         raise tasks.ScopeError("FMS name, problem statement and proposed solution are all required.")
+    project = _pick_project(args.get("project"))
     m = actions._media(phone)
     if not m:
         raise tasks.ScopeError("The form needs a supporting document: send it on WhatsApp first, then ask again.")
@@ -302,10 +331,11 @@ def _prepare_raise(scope, phone, args):
         "New Process Change request (FMS)",
         f"Employee: {s.get('name')} ({emp['code']}), {s.get('Department') or '-'}",
         f"Reporting director: {s.get('director') or '-'}",
+        f"Project: {project}",
         f"FMS name: {fms_name}" + (f"  [tagged: {', '.join(keys)}]" if keys else ""),
         f"Problem: {problem}", f"Proposed solution: {solution}",
         f"Supporting document: {m.get('name')} (the file you sent)"])
-    return features.propose(phone, NAME, "raise", {"emp": emp["code"], "fms_name": fms_name, "problem": problem,
+    return features.propose(phone, NAME, "raise", {"emp": emp["code"], "fms_name": fms_name, "project": project, "problem": problem,
                                                    "solution": solution, "media_at": m.get("at")}, summary, me)
 
 
@@ -336,12 +366,16 @@ def _raise(p, actor, phone):
         s = cur.fetchone()
         if not s:
             raise writes.WriteError(f"{p['emp']} is no longer an ACTIVE employee.")
-        # same columns and values as the portal's INSERT for an FMS request (APP.py:22092)
+        project = p.get("project") or ""
+        if project not in _project_options():     # the form's check (APP.py create_task_process_change)
+            raise writes.WriteError("Choose the Project again: it is no longer in the list.")
+        # same columns and values as the portal's INSERT for an FMS request
         cur.execute(f"""INSERT INTO {TABLE} (submit_emp_id, department, reporting_director_emp_id, specialization,
-                        submitted_by, fms_name, problem, solution, fms_file, created_at)
-                        VALUES (%s,%s,%s,'FMS',%s,%s,%s,%s,%s,%s)""",
+                        submitted_by, fms_name, problem, solution, fms_file, created_at, project)
+                        VALUES (%s,%s,%s,'FMS',%s,%s,%s,%s,%s,%s,%s)""",
                     (actor, (s.get("Department") or "").strip(), (s.get("director") or "").strip(), actor,
-                     p["fms_name"], p["problem"], p["solution"], fname, tasks.now().replace(microsecond=0)))
+                     p["fms_name"], p["problem"], p["solution"], fname, tasks.now().replace(microsecond=0),
+                     project))
         new_id = cur.lastrowid
         _links().tag_new_request(cur, new_id, p["fms_name"], p["problem"])   # process_change_links.py
     # no mail on submit (APP.py:22150: "only after complete")
@@ -387,10 +421,11 @@ TOOLS = [
     {"name": "prepare_process_change_raise", "who": "all",
      "description": "Raise an FMS Process Change request with the asker's last WhatsApp file as the supporting "
                     "document. employee = whose process (default the asker; sets the reporting director). "
-                    "Asker confirms.",
+                    "project = the Project it is for (required, as on the form: ALL PROJECTS or one FMS "
+                    "project, e.g. NEW KOLKATA - SANGAM); ask if the asker did not say. Asker confirms.",
      "input_schema": {"type": "object", "properties": {
          "fms_name": {"type": "string"}, "problem": {"type": "string"}, "solution": {"type": "string"},
-         "employee": {"type": "string"}},
-         "required": ["fms_name", "problem", "solution"], "additionalProperties": False}},
+         "project": {"type": "string"}, "employee": {"type": "string"}},
+         "required": ["fms_name", "problem", "solution", "project"], "additionalProperties": False}},
 ]
 JOBS = []

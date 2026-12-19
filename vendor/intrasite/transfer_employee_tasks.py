@@ -3,6 +3,7 @@
     python transfer_employee_tasks.py --from AR002159 --to AR000326           # preview
     python transfer_employee_tasks.py --from AR002159 --to AR000326 --apply   # write
     ... --keep-active    # FROM is not leaving: move the tasks, keep their login
+    ... --move-reportees # also make TO the HOD / Reporting Doer of FROM's team
 
 Credentials come from the environment (MYSQL_HOST / MYSQL_USER /
 MYSQL_PASSWORD) or a .env next to this file, the same way APP.py reads them.
@@ -16,6 +17,11 @@ What it changes (one transaction; any error rolls everything back):
     is_view = 1 where those columns exist.
       - code column = FROM       -> TO (names are read from employee_master)
       - FROM inside a CSV pool   -> TO (or just dropped if TO is already there)
+  * tables with no `status` column whose open rule is known (OPEN_RULES):
+    the checklist - open checklist_data rows (no actual_date yet) and the
+    recurring checklist_data_formate rows that generate the future ones.
+  * with --move-reportees: active employees whose HOD_ID / Reporting_DOER_id
+    is FROM get TO instead (always listed, even without the flag).
   * employee_master.STATUS = 'INACTIVE' for FROM, and their open session is
     ended, the same as Revoke on /hr/employee_management (skipped with
     --keep-active).
@@ -202,6 +208,18 @@ CODE_COLS = (
     "hod_emp_code",
     "hod_id",
 )
+# Live-work tables with no `status` column: (code column, open-row condition).
+# The checklist (owner 19-Dec-2026, after the Debojyoti -> Abhishek handover had
+# to move 78 checklist rows and 32 format rows by hand): a checklist_data row is
+# open until it gets an actual_date; checklist_data_formate holds the recurring
+# items the future rows are generated from, so all of them move.
+OPEN_RULES = {
+    ("alcove_checklist", "checklist_data"): ("emp_id", "`actual_date` IS NULL"),
+    ("alcove_checklist", "checklist_data_formate"): ("emp_id", "1=1"),
+}
+# Employee_Master columns that make someone a person's HOD / Reporting Doer.
+REPORTEE_COLS = ("HOD_ID", "Reporting_DOER_id")
+
 OPEN_STATUSES = ("pending", "revision", "re-open", "reopen", "hold", "in progress", "open")
 TEXT_TYPES = {"char", "varchar", "text", "tinytext", "mediumtext", "longtext"}
 
@@ -258,26 +276,17 @@ def table_columns(cur):
     return out
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--from", dest="src", required=True)
-    ap.add_argument("--to", dest="dst", required=True)
-    ap.add_argument("--apply", action="store_true", help="write the changes (default: preview)")
-    ap.add_argument("--keep-active", action="store_true",
-                    help="FROM is staying: move the tasks but leave their login ACTIVE")
-    a = ap.parse_args()
-    src, dst = a.src.strip().upper(), a.dst.strip().upper()
-
-    conn = connect()
-    cur = conn.cursor()
-    src_name, dst_name = employee_name(cur, src), employee_name(cur, dst)
-    if not dst_name:
-        sys.exit(f"{dst} is not in employee_master.")
-    print(f"{'APPLY' if a.apply else 'PREVIEW'}: {src} ({src_name}) -> {dst} ({dst_name})\n")
-
-    changed, review = [], []
+def plan(cur, src, dst, apply=False, keep_active=False, move_reportees=False):
+    """Every change the handover makes, as lists (main() prints them; the
+    Executive Assistant bot's exit transfer calls this directly). With
+    apply=False only SELECTs run. Returns {"changed", "review", "items":
+    [(label, rows, kind)], "reportees": [{"column", "people", "names"}], "login"}."""
+    changed, review, items, reportees = [], [], [], []
     for (schema, table), cols in sorted(table_columns(cur).items()):
         codes = [c for c in CODE_COLS if c in cols and cols[c][1] in TEXT_TYPES]
+        rule = OPEN_RULES.get((schema.lower(), table.lower()))
+        if rule and rule[0] in cols and rule[0] not in codes:
+            codes.append(rule[0])
         derived = HOD_LIVE_COLUMNS.get((schema.lower(), table.lower()))
         if derived:
             codes = [c for c in codes if c != derived[0].lower()]
@@ -297,6 +306,8 @@ def main():
             where_open.append(f"{q(cols['is_view'][0])} = 1")
         open_sql = " AND ".join(where_open) or "1=1"
         open_args = list(OPEN_STATUSES) if status else []
+        if rule and not status:
+            open_sql, open_args = rule[1], []
 
         for code in codes:
             col = q(cols[code][0])
@@ -317,7 +328,7 @@ def main():
             if not (n_exact or n_pool or n_other):
                 continue
             label = f"{tname}.{cols[code][0]}"
-            if skip or not status:
+            if skip or not (status or rule):
                 why = ("frozen table (no longer live work)" if (schema.lower(), table.lower()) in FROZEN_TABLES
                        else "log/history table" if skip else "no status column (master/config)")
                 review.append(f"{label}: {n_exact + n_pool + n_other} row(s) - {why}")
@@ -325,10 +336,11 @@ def main():
             if n_other:
                 review.append(f"{label}: {n_other} open row(s) in an unrecognised format")
             if n_exact:
-                if a.apply:
+                if apply:
                     cur.execute(f"UPDATE {q(schema)}.{q(table)} SET {col} = %s "
                                 f"WHERE {open_sql} AND {exact}", [dst] + open_args + [src])
                 changed.append(f"{label}: {n_exact} open task(s) reassigned")
+                items.append((label, n_exact, "reassigned"))
             if n_pool:
                 # Strip spaces, swap the token, then drop a duplicate TO if
                 # TO was already in the pool.
@@ -336,27 +348,81 @@ def main():
                            f"CONCAT(',', %s, ','), CONCAT(',', %s, ',')))")
                 dropped = (f"TRIM(BOTH ',' FROM REPLACE(CONCAT(',', UPPER(REPLACE({col}, ' ', '')), ','), "
                            f"CONCAT(',', %s, ','), ','))")
-                if a.apply:
+                if apply:
                     cur.execute(f"""UPDATE {q(schema)}.{q(table)}
                                        SET {col} = IF(FIND_IN_SET(%s, UPPER(REPLACE({col}, ' ', ''))) > 0,
                                                       {dropped}, {swapped})
                                      WHERE {open_sql} AND {pool}""",
                                 [dst, src, src, dst] + open_args + [src])
                 changed.append(f"{label}: {n_pool} open task pool(s) updated")
+                items.append((label, n_pool, "pool"))
+
+    # The leaver's team: whose HOD / Reporting Doer they are. Listed always;
+    # rewritten only with move_reportees.
+    for col in REPORTEE_COLS:
+        cur.execute(f"""SELECT Emp_Code, Person_Accountable FROM alcovedb_2024.employee_master
+                         WHERE UPPER(TRIM({q(col)})) = %s
+                           AND UPPER(TRIM(COALESCE(STATUS, ''))) <> 'INACTIVE'
+                           AND UPPER(TRIM(Emp_Code)) <> %s""", (src, src))
+        rows = cur.fetchall()
+        if not rows:
+            continue
+        who = ", ".join(f"{(r.get('Person_Accountable') or '').strip()} ({(r.get('Emp_Code') or '').strip()})"
+                        for r in rows)
+        reportees.append({"column": col, "people": [(r.get("Emp_Code") or "").strip() for r in rows],
+                          "names": who})
+        label = f"alcovedb_2024.employee_master.{col}"
+        if move_reportees:
+            if apply:
+                cur.execute(f"""UPDATE alcovedb_2024.employee_master SET {q(col)} = %s
+                                 WHERE UPPER(TRIM({q(col)})) = %s
+                                   AND UPPER(TRIM(COALESCE(STATUS, ''))) <> 'INACTIVE'
+                                   AND UPPER(TRIM(Emp_Code)) <> %s""", (dst, src, src))
+            changed.append(f"{label}: {len(rows)} active employee(s) now report to {dst}: {who}")
+            items.append((label, len(rows), "reportees"))
+        else:
+            review.append(f"{label}: {len(rows)} active employee(s) still have {src} as {col}: {who} "
+                          f"(move them with --move-reportees / move_reportees)")
 
     # Login: same effect as Revoke on /hr/employee_management.
+    login = None
     cur.execute("""SELECT STATUS FROM alcovedb_2024.employee_master
                     WHERE UPPER(TRIM(Emp_Code)) = %s""", (src,))
     row = cur.fetchone()
-    if not a.keep_active and row and (row["STATUS"] or "").strip().upper() != "INACTIVE":
-        if a.apply:
+    if not keep_active and row and (row["STATUS"] or "").strip().upper() != "INACTIVE":
+        if apply:
             cur.execute("""UPDATE alcovedb_2024.employee_master SET STATUS = 'INACTIVE'
                             WHERE UPPER(TRIM(Emp_Code)) = %s""", (src,))
             cur.execute("""UPDATE alcovedb_2024.emp_active_sessions SET Session_Token = %s
                             WHERE UPPER(TRIM(Emp_Code)) = %s""",
                         ("revoked:" + secrets.token_urlsafe(12), src))
-        changed.append(f"alcovedb_2024.employee_master: STATUS {row['STATUS']!r} -> 'INACTIVE', session ended")
+        login = f"alcovedb_2024.employee_master: STATUS {row['STATUS']!r} -> 'INACTIVE', session ended"
+        changed.append(login)
+    return {"changed": changed, "review": review, "items": items, "reportees": reportees, "login": login}
 
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--from", dest="src", required=True)
+    ap.add_argument("--to", dest="dst", required=True)
+    ap.add_argument("--apply", action="store_true", help="write the changes (default: preview)")
+    ap.add_argument("--keep-active", action="store_true",
+                    help="FROM is staying: move the tasks but leave their login ACTIVE")
+    ap.add_argument("--move-reportees", action="store_true",
+                    help="also make TO the HOD / Reporting Doer of everyone FROM leads")
+    a = ap.parse_args()
+    src, dst = a.src.strip().upper(), a.dst.strip().upper()
+
+    conn = connect()
+    cur = conn.cursor()
+    src_name, dst_name = employee_name(cur, src), employee_name(cur, dst)
+    if not dst_name:
+        sys.exit(f"{dst} is not in employee_master.")
+    print(f"{'APPLY' if a.apply else 'PREVIEW'}: {src} ({src_name}) -> {dst} ({dst_name})\n")
+
+    res = plan(cur, src, dst, apply=a.apply, keep_active=a.keep_active, move_reportees=a.move_reportees)
+    changed, review = res["changed"], res["review"]
     print("Changes" + ("" if a.apply else " (not written)") + ":")
     print("\n".join("  " + c for c in changed) or "  none")
     print("\nNot changed - review by hand:")

@@ -115,7 +115,7 @@ class LongAnswersAndFastMode(unittest.TestCase):
         import whatsapp
         text = "\n".join(f"• Task {i}: due 18:00" for i in range(600))
         sent = []
-        with mock.patch.object(whatsapp, "_send", lambda body, key: sent.append((body, key)) or {"ok": 1}):
+        with mock.patch.object(whatsapp, "_send", lambda body, key, priority="normal": sent.append((body, key)) or {"ok": 1}):
             whatsapp.send_text("91", text, "k1", reply_to="w1")
         self.assertGreater(len(sent), 1)
         self.assertEqual(sent[0][0].get("replyToWaKey"), "w1")
@@ -123,10 +123,29 @@ class LongAnswersAndFastMode(unittest.TestCase):
         self.assertEqual(len({k for _, k in sent}), len(sent))           # distinct idempotency keys
         joined = "\n".join(b["text"].split("\n", 1)[1] for b, _ in sent)
         self.assertEqual(joined.count("• Task"), 600)
-        with mock.patch.object(whatsapp, "_send", lambda body, key: sent.append((body, key))):
+        with mock.patch.object(whatsapp, "_send", lambda body, key, priority="normal": sent.append((body, key))):
             sent.clear()
             whatsapp.send_text("91", "short", "k2")
             self.assertEqual(sent[0][0]["text"], "short")
+
+    def test_answers_jump_the_shared_number_queue(self):
+        """The number also carries every app's notifications: a person's answer
+        (every part of it) is sent with priority high, a plain send is not."""
+        import whatsapp
+
+        class R:
+            status_code, content = 202, b"{}"
+
+            def json(self):
+                return {}
+        posted = []
+        with mock.patch.object(whatsapp.config, "WA_TOKEN", "t"), \
+                mock.patch("whatsapp.requests.post", lambda url, json, headers, timeout: posted.append(json) or R()):
+            whatsapp.send_text("91", "\n".join("x" * 50 for _ in range(200)), "k1", priority="high")
+            whatsapp.send_text("91", "notice", "k2")
+        self.assertGreater(len(posted), 2)
+        self.assertTrue(all(b.get("priority") == "high" for b in posted[:-1]))
+        self.assertNotIn("priority", posted[-1])
 
     def test_fast_mode_falls_back_to_standard(self):
         import anthropic

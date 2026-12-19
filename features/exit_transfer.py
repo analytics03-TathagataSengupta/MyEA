@@ -3,13 +3,11 @@ Exit transfer: hand ALL of a leaver's open work to another employee, across
 every database -- the portal's own CLI, New Intrasite V2/transfer_employee_tasks.py
 (vendored UNCHANGED as vendor/intrasite/transfer_employee_tasks.py).
 
-The script's preview / apply live inside its main() (argparse + print), so they
-cannot be called as functions. Everything else is imported from the vendored
-copy -- the table discovery (table_columns), the name lookup (employee_name),
-the quoting (q) and every rule constant (CODE_COLS, OPEN_STATUSES, TEXT_TYPES,
-SKIP_TABLE_WORDS, FROZEN_TABLES, HOD_LIVE_COLUMNS, ARCHIVE / SYSTEM schemas) --
-and _plan() below repeats main()'s loop statement for statement
-(transfer_employee_tasks.py:243-330), returning the lines instead of printing.
+The script's plan() does the whole handover and returns it as lists (its main()
+only prints them), so preview and apply here call exactly the portal's code:
+open work in every database incl. the checklist and its recurring items, the
+leaver's team (HOD_ID / Reporting_DOER_id - always listed, moved to the
+receiver only with move_reportees) and the login.
 
   preview  read-only: the bot's write login inside START TRANSACTION READ ONLY,
            always rolled back (so it sees exactly the tables apply will see);
@@ -40,7 +38,10 @@ log = logging.getLogger("features.exit_transfer")
 NAME = "exit_transfer"
 PROMPT = ("- Exit transfer (full access): to hand ALL of a leaver's open work to someone, call "
           "exit_transfer_preview first and show the counts, then prepare_exit_transfer. By default the "
-          "leaver's login is ended too; keep_active=true moves the work but keeps their login.")
+          "leaver's login is ended too; keep_active=true moves the work but keeps their login. The preview "
+          "lists the leaver's team (people whose HOD / Reporting Doer they are): ALWAYS name them and ask "
+          "whether the receiver should become their HOD / Reporting Doer (move_reportees=true) or HR will "
+          "set someone else.")
 
 # APP.py:1334 TWC_ACCESS_ADMIN_IDS: who may Revoke a login (employee management).
 TWC_ACCESS_ADMIN_IDS = {"AR000356", "AR001866", "AR002221", "AR002251", "AR002252", "AR000623", "AR000773"}
@@ -55,14 +56,17 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {
          "from": _PERSON, "to": _PERSON,
          "keep_active": {"type": "boolean", "description": "true = the person is NOT leaving: move the "
-                                                           "work but keep their login active."}},
+                                                           "work but keep their login active."},
+         "move_reportees": {"type": "boolean", "description": "true = the receiver also becomes HOD / "
+                                                              "Reporting Doer of everyone the leaver leads."}},
          "required": ["from", "to"], "additionalProperties": False}},
     {"name": "prepare_exit_transfer", "who": "full",
      "description": "After exit_transfer_preview: propose the transfer (and, unless keep_active, ending the "
                     "leaver's login). The asker must reply YES; then it is applied in one transaction and "
                     "the receiver is told on WhatsApp.",
      "input_schema": {"type": "object", "properties": {
-         "from": _PERSON, "to": _PERSON, "keep_active": {"type": "boolean"}},
+         "from": _PERSON, "to": _PERSON, "keep_active": {"type": "boolean"},
+         "move_reportees": {"type": "boolean"}},
          "required": ["from", "to"], "additionalProperties": False}},
 ]
 
@@ -82,98 +86,13 @@ def script():
     return _T
 
 
-# ── the script's main() loop, returning instead of printing ─────────────────
-def _plan(cur, src, dst, apply, keep_active):
-    """transfer_employee_tasks.py:243-330, line for line. With apply=False
-    only SELECTs run. Returns {"changed": [...], "review": [...], "items":
-    [(label, rows, kind)], "login": str|None}."""
-    T = script()
-    q = T.q
-    changed, review, items = [], [], []
-    for (schema, table), cols in sorted(T.table_columns(cur).items()):
-        codes = [c for c in T.CODE_COLS if c in cols and cols[c][1] in T.TEXT_TYPES]
-        derived = T.HOD_LIVE_COLUMNS.get((schema.lower(), table.lower()))
-        if derived:
-            codes = [c for c in codes if c != derived[0].lower()]
-        if not codes:
-            continue
-        tname = f"{schema}.{table}"
-        skip = (any(w in table.lower() for w in T.SKIP_TABLE_WORDS)
-                or (schema.lower(), table.lower()) in T.FROZEN_TABLES)
-        status = cols.get("status", (None,))[0]
-
-        where_open = []
-        if status:
-            where_open.append(f"LOWER(TRIM({q(status)})) IN ({','.join(['%s'] * len(T.OPEN_STATUSES))})")
-        if "current_stage" in cols:
-            where_open.append(f"COALESCE({q(cols['current_stage'][0])}, '') <> 'Completed'")
-        if "is_view" in cols:
-            where_open.append(f"{q(cols['is_view'][0])} = 1")
-        open_sql = " AND ".join(where_open) or "1=1"
-        open_args = list(T.OPEN_STATUSES) if status else []
-
-        for code in codes:
-            col = q(cols[code][0])
-            base = f"FROM {q(schema)}.{q(table)} WHERE {open_sql} AND "
-            exact = f"UPPER(TRIM({col})) = %s"
-            pool = (f"{col} LIKE '%%,%%' AND "
-                    f"FIND_IN_SET(%s, UPPER(REPLACE({col}, ' ', ''))) > 0")
-            other = (f"UPPER({col}) LIKE %s AND UPPER(TRIM({col})) <> %s AND NOT "
-                     f"({col} LIKE '%%,%%' AND FIND_IN_SET(%s, UPPER(REPLACE({col}, ' ', ''))) > 0)")
-
-            def count(cond, args):
-                cur.execute(f"SELECT COUNT(*) n {base}{cond}", open_args + args)
-                return int((cur.fetchone() or {}).get("n") or 0)
-
-            n_exact = count(exact, [src])
-            n_pool = count(pool, [src])
-            n_other = count(other, [f"%{src}%", src, src])
-            if not (n_exact or n_pool or n_other):
-                continue
-            label = f"{tname}.{cols[code][0]}"
-            if skip or not status:
-                why = ("frozen table (no longer live work)" if (schema.lower(), table.lower()) in T.FROZEN_TABLES
-                       else "log/history table" if skip else "no status column (master/config)")
-                review.append(f"{label}: {n_exact + n_pool + n_other} row(s) - {why}")
-                continue
-            if n_other:
-                review.append(f"{label}: {n_other} open row(s) in an unrecognised format")
-            if n_exact:
-                if apply:
-                    cur.execute(f"UPDATE {q(schema)}.{q(table)} SET {col} = %s "
-                                f"WHERE {open_sql} AND {exact}", [dst] + open_args + [src])
-                changed.append(f"{label}: {n_exact} open task(s) reassigned")
-                items.append((label, n_exact, "reassigned"))
-            if n_pool:
-                swapped = (f"TRIM(BOTH ',' FROM REPLACE(CONCAT(',', UPPER(REPLACE({col}, ' ', '')), ','), "
-                           f"CONCAT(',', %s, ','), CONCAT(',', %s, ',')))")
-                dropped = (f"TRIM(BOTH ',' FROM REPLACE(CONCAT(',', UPPER(REPLACE({col}, ' ', '')), ','), "
-                           f"CONCAT(',', %s, ','), ','))")
-                if apply:
-                    cur.execute(f"""UPDATE {q(schema)}.{q(table)}
-                                       SET {col} = IF(FIND_IN_SET(%s, UPPER(REPLACE({col}, ' ', ''))) > 0,
-                                                      {dropped}, {swapped})
-                                     WHERE {open_sql} AND {pool}""",
-                                [dst, src, src, dst] + open_args + [src])
-                changed.append(f"{label}: {n_pool} open task pool(s) updated")
-                items.append((label, n_pool, "pool"))
-
-    # Login: same effect as Revoke on /hr/employee_management (script :315-325).
-    login = None
-    cur.execute("""SELECT STATUS FROM alcovedb_2024.employee_master
-                    WHERE UPPER(TRIM(Emp_Code)) = %s""", (src,))
-    row = cur.fetchone()
-    if not keep_active and row and (row["STATUS"] or "").strip().upper() != "INACTIVE":
-        if apply:
-            import secrets
-            cur.execute("""UPDATE alcovedb_2024.employee_master SET STATUS = 'INACTIVE'
-                            WHERE UPPER(TRIM(Emp_Code)) = %s""", (src,))
-            cur.execute("""UPDATE alcovedb_2024.emp_active_sessions SET Session_Token = %s
-                            WHERE UPPER(TRIM(Emp_Code)) = %s""",
-                        ("revoked:" + secrets.token_urlsafe(12), src))
-        login = f"alcovedb_2024.employee_master: STATUS {row['STATUS']!r} -> 'INACTIVE', session ended"
-        changed.append(login)
-    return {"changed": changed, "review": review, "items": items, "login": login}
+# ── the script's own plan() (owner 19-Dec-2026: was a line-for-line copy) ──
+def _plan(cur, src, dst, apply, keep_active, move_reportees=False):
+    """transfer_employee_tasks.plan(): the open work (incl. the checklist and
+    its recurring items), the leaver's team (HOD_ID / Reporting_DOER_id - moved
+    only with move_reportees) and the login. With apply=False only SELECTs run."""
+    return script().plan(cur, src, dst, apply=apply, keep_active=keep_active,
+                         move_reportees=move_reportees)
 
 
 # ── read-only cursors for the preview ───────────────────────────────────────
@@ -218,10 +137,10 @@ def _ro_cursor():
         yield _QCursor()
 
 
-def _preview(src, dst, keep_active):
+def _preview(src, dst, keep_active, move_reportees=False):
     try:
         with _ro_cursor() as cur:
-            return _plan(cur, src, dst, apply=False, keep_active=keep_active)
+            return _plan(cur, src, dst, apply=False, keep_active=keep_active, move_reportees=move_reportees)
     except tasks.ScopeError:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -281,6 +200,7 @@ def _login_check(actor, src_code, keep_active):
 def _view(res, src, dst, keep_active, limit=60):
     total = sum(n for _, n, _ in res["items"])
     return {"from": src, "to": dst, "keep_active": bool(keep_active),
+            "leaver_team": [f"{r['column']}: {r['names']}" for r in res.get("reportees") or []],
             "open_rows_to_move": total, "tables": len({lbl for lbl, _, _ in res["items"]}),
             "will_change": res["changed"][:limit],
             **({"more_changes": len(res["changed"]) - limit} if len(res["changed"]) > limit else {}),
@@ -292,14 +212,15 @@ def _view(res, src, dst, keep_active, limit=60):
 
 def run(scope, phone, name, args, state):
     keep = bool(args.get("keep_active"))
+    move_rep = bool(args.get("move_reportees"))
     if name == "exit_transfer_preview":
         src, dst = _people(scope, args)
-        return _view(_preview(src["code"], dst["code"], keep), src, dst, keep)
+        return _view(_preview(src["code"], dst["code"], keep, move_rep), src, dst, keep)
     if name == "prepare_exit_transfer":
         actor = scope.me["emp_code"]
         src, dst = _people(scope, args)
         _login_check(actor, src["code"], keep)
-        res = _preview(src["code"], dst["code"], keep)
+        res = _preview(src["code"], dst["code"], keep, move_rep)
         total = sum(n for _, n, _ in res["items"])
         if not res["items"] and not res["login"]:
             raise tasks.ScopeError(f"{src['name']} ({src['code']}) has no open work to move"
@@ -309,6 +230,11 @@ def run(scope, phone, name, args, state):
         lines += [f"  - {c}" for c in res["changed"][:12] if c != res["login"]]
         if len(res["changed"]) > 12:
             lines.append(f"  - … and {len(res['changed']) - 12} more")
+        team = res.get("reportees") or []
+        if team:
+            lines.append("• Team: " + ("will report to " + dst["name"] if move_rep else
+                                       "NOT changed (HR to set their new HOD / Reporting Doer)") + " - "
+                         + "; ".join(f"{r['column']}: {r['names']}" for r in team))
         lines.append("• Login: " + ("kept active" if keep else
                                     "ended (STATUS INACTIVE, session closed)" if res["login"] else
                                     "already inactive"))
@@ -316,7 +242,7 @@ def run(scope, phone, name, args, state):
             lines.append(f"• {len(res['review'])} item(s) are NOT changed and need a person to review")
         lines.append(f"• {dst['name']} will be told on WhatsApp")
         params = {"src": src["code"], "src_name": src["name"], "dst": dst["code"],
-                  "dst_name": dst["name"], "keep_active": keep}
+                  "dst_name": dst["name"], "keep_active": keep, "move_reportees": move_rep}
         return features.propose(phone, NAME, "apply", params, "\n".join(lines), actor)
     raise tasks.ScopeError("Unknown tool.")
 
@@ -339,7 +265,8 @@ def _apply(params, actor, phone):
             raise writes.WriteError(f"{dst} is not in employee_master.")      # script :236
         if (row.get("STATUS") or "").strip().upper() == "INACTIVE":
             raise writes.WriteError(f"{params.get('dst_name') or dst} is no longer active.")
-        res = _plan(cur, src, dst, apply=True, keep_active=keep)
+        res = _plan(cur, src, dst, apply=True, keep_active=keep,
+                    move_reportees=bool(params.get("move_reportees")))
     total = sum(n for _, n, _ in res["items"])
     tables = len({lbl for lbl, _, _ in res["items"]})
     by_db = {}

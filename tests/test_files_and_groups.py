@@ -156,7 +156,7 @@ class EndToEnd(unittest.TestCase):
                 mock.patch.object(assistant.whatsapp, "download_media", lambda m: (b"%PDF-1.4", "application/pdf")), \
                 mock.patch.object(tasks, "identify", lambda ph: person), \
                 mock.patch.object(tasks, "scope_for", lambda p, ph: tasks.Scope(p, {"AR000143"})), \
-                mock.patch.object(bot.whatsapp, "send_text", lambda to, text, key, reply_to=None: sent.append((to, text))), \
+                mock.patch.object(bot.whatsapp, "send_text", lambda to, text, key, reply_to=None, priority="normal": sent.append((to, text))), \
                 mock.patch.object(bot, "_waiting_notes", lambda *a: __import__("threading").Event()):
             store.put("media.919800000001", {"msg": {"waKey": "m1"}, "at": __import__("time").time(),
                                              "name": "bill.pdf"})

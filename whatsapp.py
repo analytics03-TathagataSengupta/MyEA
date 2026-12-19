@@ -106,7 +106,13 @@ def verify_signature(raw_body: bytes, header: str) -> bool:
 
 
 # ── outbound ────────────────────────────────────────────────────────────────
-def _send(body, idem_key):
+# Every app's notifications go out from this same number (owner 18-Dec-2026),
+# so the gateway's queue can hold a burst of them. priority="high" (a person's
+# answer, an owner alert) is sent before those (gateway sql/003_outbox_priority);
+# a gateway without it ignores the field.
+def _send(body, idem_key, priority="normal"):
+    if priority == "high":
+        body["priority"] = "high"
     r = requests.post(_url(f"/v1/numbers/{config.WA_PHONE_ID}/messages"), json=body,
                       headers=_headers({"Idempotency-Key": idem_key[:200],
                                         "Content-Type": "application/json"}), timeout=TIMEOUT)
@@ -131,7 +137,7 @@ def _parts(text, size=PART_CHARS):
     return [p for p in out if p.strip()] or [""]
 
 
-def send_text(to, text, idem_key, reply_to=None):
+def send_text(to, text, idem_key, reply_to=None, priority="normal"):
     """One WhatsApp text; a very long one is sent as numbered parts (the first
     replies to the question). Returns the first part's result."""
     parts = _parts(text)
@@ -141,24 +147,25 @@ def send_text(to, text, idem_key, reply_to=None):
                 "text": p if len(parts) == 1 else f"({i + 1}/{len(parts)})\n{p}"}
         if reply_to and i == 0:
             body["replyToWaKey"] = reply_to
-        r = _send(body, idem_key if i == 0 else f"{idem_key}-p{i + 1}")
+        r = _send(body, idem_key if i == 0 else f"{idem_key}-p{i + 1}", priority)
         first = first if first is not None else r
     return first
 
 
-def send_document(to, data, file_name, idem_key, caption="", mime="application/pdf", reply_to=None):
+def send_document(to, data, file_name, idem_key, caption="", mime="application/pdf", reply_to=None,
+                  priority="normal"):
     body = {"to": to, "type": "document", "text": caption or None,
             "media": {"base64": base64.b64encode(data).decode(), "mimeType": mime, "fileName": file_name}}
     if not caption:
         body.pop("text")
     if reply_to:
         body["replyToWaKey"] = reply_to
-    return _send(body, idem_key)
+    return _send(body, idem_key, priority)
 
 
-def send_voice(to, audio_bytes, idem_key, mime="audio/ogg; codecs=opus", reply_to=None):
+def send_voice(to, audio_bytes, idem_key, mime="audio/ogg; codecs=opus", reply_to=None, priority="normal"):
     body = {"to": to, "type": "voice",
             "media": {"base64": base64.b64encode(audio_bytes).decode(), "mimeType": mime}}
     if reply_to:
         body["replyToWaKey"] = reply_to
-    return _send(body, idem_key)
+    return _send(body, idem_key, priority)

@@ -3,11 +3,15 @@ Admin commands.
 
   python cli.py check                  settings, gateway, data sources
   python cli.py schema                 confirm every column the bot reads exists
+  python cli.py vendor [/path/to/together-we-can]   is vendor/ behind the portal code?
   python cli.py whois 9198xxxxxxxx     who a number resolves to, and their scope
   python cli.py ask 9198xxxxxxxx "aaj ka pending kya hai"   answer without sending
 """
 
+import os
+import re
 import sys
+from pathlib import Path
 
 import config
 import db_direct
@@ -38,6 +42,28 @@ def check():
     print("  MySQL:", db_direct.ping())
     print("  MCP:", mcp_client.connection() or "not connected (dashboard → Connect)")
     print("  Answers come from:", tasks.data_source_label())
+    vendor()
+
+
+def vendor(src=None):
+    """Compare vendor/ with the portal files tools/sync_vendor.sh copies.
+    Returns the files that differ ([] = up to date, None = source not here)."""
+    here = Path(__file__).resolve().parent
+    src = Path(src or os.environ.get("TWC_REPO") or Path.home() / "Desktop" / "together-we-can")
+    sh = (here / "tools" / "sync_vendor.sh").read_text()
+    m = re.search(r"for f in (.*?); do", sh, re.S)
+    pairs = [(src / "New Intrasite V2" / f, here / "vendor" / "intrasite" / f)
+             for f in m.group(1).replace("\\\n", " ").split()] if m else []
+    pairs.append((src / "HRMS" / "core" / "policy.py", here / "vendor" / "hrms" / "policy.py"))
+    if not (src / "New Intrasite V2").is_dir():
+        print(f"  vendor: portal source not found at {src} (set TWC_REPO) - not checked")
+        return None
+    stale = [mine.name for theirs, mine in pairs
+             if theirs.is_file() and (not mine.is_file() or theirs.read_bytes() != mine.read_bytes())]
+    commit = (here / "vendor" / "SOURCE_COMMIT").read_text().strip() if (here / "vendor" / "SOURCE_COMMIT").is_file() else "?"
+    print(f"  vendor (from {commit}): " + ("up to date" if not stale else
+          "BEHIND the portal - " + ", ".join(stale) + " differ; run tools/sync_vendor.sh, test, commit"))
+    return stale
 
 
 def schema():
@@ -62,6 +88,8 @@ def main(argv):
     cmd = argv[1] if len(argv) > 1 else "check"
     if cmd == "check":
         check()
+    elif cmd == "vendor":
+        sys.exit(1 if vendor(argv[2] if len(argv) > 2 else None) else 0)
     elif cmd == "schema":
         sys.exit(1 if schema() else 0)
     elif cmd == "whois" and len(argv) > 2:

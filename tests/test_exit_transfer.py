@@ -86,6 +86,36 @@ class ExitTransferTest(unittest.TestCase):
         self.assertEqual(out["open_rows_to_move"], 3 + 1 + 3)
         self.assertFalse([w for w, _ in db.writes if not w.lower().startswith("select")])   # SELECTs only
 
+    def test_checklist_and_team(self):
+        """Owner 19-Dec-2026: open checklist rows (no actual_date) and the recurring
+        checklist items move; the leaver's team is listed, moved only on request."""
+        def cols(sql):
+            return [{"s": "alcove_checklist", "t": t, "c": c, "d": "varchar"}
+                    for t in ("checklist_data", "checklist_data_formate") for c in ("EMP_ID", "actual_date")]
+        team = [{"Emp_Code": "AR000181", "Person_Accountable": "Sagar Sanyal"}]
+        db = FakeDB({"INFORMATION_SCHEMA.COLUMNS": cols,
+                     "SELECT COUNT(*) n": lambda sql: [{"n": 0 if ("<> %s" in sql or "FIND_IN_SET" in sql) else 4}],
+                     "WHERE UPPER(TRIM(`HOD_ID`))": team,
+                     "LIMIT 1": [{"STATUS": "ACTIVE"}],
+                     "SELECT STATUS FROM alcovedb_2024.employee_master": [{"STATUS": "ACTIVE"}]})
+        args = {"from": "AR002245", "to": "AR000143", "keep_active": True}
+        with patch_all(db), mock.patch.object(m, "_ro_cursor", ro(db)):
+            out = m.run(FULL, PHONE, "exit_transfer_preview", args, new_state())
+        joined = "\n".join(out["will_change"])
+        self.assertIn("alcove_checklist.checklist_data.EMP_ID: 4 open task(s) reassigned", joined)
+        self.assertIn("alcove_checklist.checklist_data_formate.EMP_ID: 4", joined)
+        self.assertTrue(any("`actual_date` IS NULL" in w for w, _ in db.writes))
+        self.assertIn("Sagar Sanyal (AR000181)", out["leaver_team"][0])
+        self.assertIn("HOD_ID", "\n".join(out["review_by_hand"]))           # not moved without the flag
+        db.writes.clear()
+        with patch_all(db):
+            m._apply(dict(src="AR002245", dst="AR000143", keep_active=True, move_reportees=True),
+                     "AR002251", PHONE)
+        upd = [(w, p) for w, p in db.writes if w.startswith("UPDATE alcovedb_2024.employee_master SET `HOD_ID`")]
+        self.assertEqual(upd[0][1], ("AR000143", "AR002245", "AR002245"))
+        self.assertTrue(any(w.startswith("UPDATE `alcove_checklist`.`checklist_data` SET `EMP_ID`")
+                            for w, _ in db.writes))
+
     def test_same_person_refused(self):
         with patch_all(make_db()):
             with self.assertRaises(tasks.ScopeError):

@@ -92,7 +92,7 @@ from datetime import datetime, date, time, timedelta
 from urllib.parse import quote, urlencode
 
 from flask import (Blueprint, render_template, request, session, redirect,
-                   url_for, flash, abort, send_file, current_app)
+                   url_for, flash, abort, send_file, current_app, jsonify)
 
 # Shared helpers from fms_common.py: the
 # pymysql connection factory (own connection, never the request-scoped one),
@@ -435,7 +435,11 @@ def fms_field_date_value(defn, anchor, task=None, values=None):
         v = raw.get(col) if col else None
         if v in (None, ""):
             v = raw.get(key)
-    return _as_date(v)
+    d = _as_date(v)
+    # A placeholder date (the ERP's 0001-01-01 for "no delivery date yet")
+    # is no date: counting -N days back from it overflowed datetime and
+    # the submit died with a 500 (FMS Purchase PD2 -> PD3, task #3589).
+    return d if d and d.year >= 1900 else None
 
 
 def fms_field_task_column(defn, field_key):
@@ -2742,7 +2746,7 @@ def fms_map_answer(spec, rows, values, project=None, active=None):
             "backup": _codes(r.get(spec["backup"])), "matched": True}
 
 
-def fms_map_doer(defn, name, task, values, _seen=None):
+def fms_map_doer(defn, name, task, values, _seen=None, field_fallback=True):
     """doer_rule 'map': what the map `name` gives for this task, or None.
 
     A map with a "backup" column (HR Joining) returns fms_map_answer's
@@ -2779,9 +2783,11 @@ def fms_map_doer(defn, name, task, values, _seen=None):
     if not fb:
         return None
     if fb.lower().startswith("@field:"):
+        if not field_fallback:
+            return None
         v = _ctx_value(vals, fb.split(":", 1)[1].strip())
         return (_codes(v) or [None])[0] if v not in (None, "") else None
-    return fms_map_doer(defn, fb, task, values, seen)
+    return fms_map_doer(defn, fb, task, values, seen, field_fallback)
 
 
 def fms_options_from_map(defn, field, emp=None):
@@ -3024,10 +3030,13 @@ def fms_p1_doers(defn):
 def fms_can_raise(defn, emp_code):
     """The FMS's raisers (fms_definition_access role 'raiser'; the emp_code
     'HOD' there means every active HOD, read live), the doers of its P1 step,
-    anyone when raise_open, and designers on a draft only (testing). Admins
-    do not raise."""
+    anyone when raise_open, All Access Admins (role 'admin', every FMS), and
+    designers on a draft only (testing)."""
     e = str(emp_code or "").strip().upper()
     if defn.get("raise_open") or _fms_role(defn, e, "raiser"):
+        return True
+    # All Access Admins (the 'admin' role) raise on every FMS (owner, 04-Dec-2026)
+    if e and e in _load_access()["admin"]:
         return True
     # Named as a P1 doer = may raise, admins included (being named overrides
     # the admins' view/cancel-only default).
@@ -3111,9 +3120,10 @@ def _may_raise_by_rules(defn, e, acc):
 
 
 def _check_raise_rules(defn, raiser, project, values):
-    """fms_raise: refuse a human raise no raise_when rule allows."""
+    """fms_raise: refuse a human raise no raise_when rule allows (All Access
+    Admins - role 'admin' - raise on every FMS, owner 04-Dec-2026)."""
     rules = fms_raise_rules(defn)
-    if not rules:
+    if not rules or str(raiser or "").strip().upper() in _load_access()["admin"]:
         return
     maps = {}
     for n in set().union(*[_cond_map_names(r) for r in rules]):
@@ -3128,11 +3138,170 @@ def _check_raise_rules(defn, raiser, project, values):
                            or "You may not raise a task with these values."))
 
 
+# ── tracker_config.raise_when_narrow (opt-in) ───────────────────────────
+#  ["<project field>", "<select field>"]: the raise form lists only what
+#  raise_when lets the signed-in user raise - the projects with at least one
+#  allowed value of the select, and for the chosen project only its allowed
+#  values (owner 16-Dec-2026, FMS - BUDGET - NEW / MODIFICATION & RELEASE:
+#  each raiser sees only their own projects and budget types).  fms_raise
+#  still applies raise_when on submit; All Access Admins see everything.
+
+def fms_raise_when_choices(defn, emp, fields, projects=()):
+    """{"project": key, "field": key, "allowed": {project: [values]}} for
+    `emp`, or None (not configured / no rules / admin / fields missing)."""
+    cfg = (defn.get("tracker_config") or {}).get("raise_when_narrow")
+    if not (isinstance(cfg, list) and len(cfg) == 2):
+        return None
+    rules = fms_raise_rules(defn)
+    e = str(emp or "").strip().upper()
+    if not rules or not e or e in _load_access()["admin"]:
+        return None
+    pkey, tkey = (str(x).strip() for x in cfg)
+    pf = next((f for f in fields or [] if f.get("field_key") == pkey), None)
+    tf = next((f for f in fields or [] if f.get("field_key") == tkey), None)
+    if not pf or not tf or not isinstance(tf.get("options"), list):
+        return None
+    plist = pf.get("options") if isinstance(pf.get("options"), list) and pf.get("options") \
+        else list(projects or [])
+    hods = fms_active_hods() if any(_cond_mentions_hod(r) for r in rules) else None
+    specs = {}
+    for n in set().union(*[_cond_map_names(r) for r in rules]):
+        spec = fms_doer_map_spec(defn, n)
+        if spec:
+            specs[n] = (spec, fms_map_rows(spec))
+    allowed = {}
+    for p in plist:
+        ok = []
+        for t in tf["options"]:
+            values = {pkey: p, tkey: t}
+            maps = {n: fms_map_lookup(s, rows, values, p) for n, (s, rows) in specs.items()}
+            ctx = fms_route_context(raiser=e, from_stage="", project=p, values=values,
+                                    hods=hods, maps=maps)
+            if fms_raise_allowed(rules, ctx):
+                ok.append(t)
+        if ok:
+            allowed[p] = ok
+    return {"project": pkey, "field": tkey, "allowed": allowed}
+
+
+def fms_apply_raise_when_choices(fields, choices):
+    """Pure: copies of the raise fields with the project field's options cut
+    to `choices`' projects and the select's to every value allowed anywhere
+    (raise.html narrows the select further per chosen project)."""
+    if not choices:
+        return fields
+    allowed = choices["allowed"]
+    anyv = {v for vs in allowed.values() for v in vs}
+    out = []
+    for f in fields:
+        if f.get("field_key") == choices["project"]:
+            f = dict(f, options=list(allowed))
+        elif f.get("field_key") == choices["field"]:
+            f = dict(f, options=[v for v in f.get("options") or [] if v in anyv])
+        out.append(f)
+    return out
+
+
 # ── tracker_config.raise_doer_required (opt-in) ─────────────────────────
 #  {"<doer map>": "<label>", ...}: a human raise is refused when a map (its
 #  "fallback" chain included) names nobody for the raised values, e.g. FMS -
 #  PREPARATION OF BOQ: {"qs_maker_dept": "QS Maker", "qs_checker_dept":
 #  "QS Checker"} - neither list names one and the raiser picked none.
+
+# ── tracker_config.raise_prefill / raise_narrow (opt-in) ────────────────
+#  raise_prefill {"<field_key>": "<doer map>"}: on the raise form that
+#  employee field is filled from the map (its "fallback" chain of other maps,
+#  never its "@field:" fallback) as soon as the answers it matches on are
+#  chosen, and locked; it is open for a pick only while the lists name
+#  nobody.  fms_raise writes the listed person over whatever was posted.
+#  raise_narrow {"<field_key>": "<doer map>"}: that select offers only the
+#  values the map's rows hold for the other answers it matches on (and is
+#  then required); until those answers are chosen it keeps its own options.
+#  raise_narrow_none {"<field_key>": "<value>"}: when the answers are chosen
+#  but no row lists any value, the field offers (and gets) only that value.
+#  FMS - PREPARATION OF BOQ: QS Maker / QS Checker from the QS annexure
+#  (department table, else budget-head table); Department narrowed to the
+#  departments the budget head is listed under for that project, "NA" for a
+#  budget head listed under none.
+
+def _raise_cfg(defn, key):
+    v = (defn.get("tracker_config") or {}).get(key)
+    return {str(k).strip(): str(m).strip() for k, m in v.items()
+            if str(k).strip() and str(m).strip()} if isinstance(v, dict) else {}
+
+
+def fms_raise_prefill(defn, project, values):
+    """{field_key: listed employee code or None} (tracker_config.raise_prefill)."""
+    out = {}
+    for key, name in _raise_cfg(defn, "raise_prefill").items():
+        got = fms_map_doer(defn, name, {"project": project}, values, field_fallback=False)
+        if isinstance(got, dict):
+            got = got.get("doer")
+        out[key] = str(got).strip().upper() if str(got or "").strip() else None
+    return out
+
+
+def fms_narrow_values(spec, rows, values, field_key, project=None):
+    """Pure: the distinct values of the map column matched to `field_key`
+    among the rows that match every other answer, sorted ([] = no row;
+    None = an answer it matches on is not chosen yet / not a match key)."""
+    match = spec.get("match") or {}
+    col = next((c for c, k in match.items() if str(k).strip() == field_key), None)
+    if not col:
+        return None
+    want = {}
+    for c, k in match.items():
+        if c == col:
+            continue
+        if str(k).strip() == "project":
+            p = fms_map_project_key(spec, project if project not in (None, "")
+                                    else _ctx_value(values or {}, "project"))
+            if p is None:
+                return None
+            want[c] = _map_norm(p)
+        else:
+            want[c] = _map_norm(_ctx_value(values or {}, str(k).strip()))
+    if any(w == "" for w in want.values()):
+        return None
+    got = {str(r.get(col)).strip() for r in rows or []
+           if all(_map_norm(r.get(c)) == w for c, w in want.items())
+           and r.get(col) is not None and str(r.get(col)).strip()}
+    return sorted(got, key=str.lower)
+
+
+def fms_raise_narrow(defn, project, values):
+    """{field_key: [allowed values] or None (not narrowed yet)}
+    (tracker_config.raise_narrow / raise_narrow_none)."""
+    out = {}
+    none = _raise_cfg(defn, "raise_narrow_none")
+    for key, name in _raise_cfg(defn, "raise_narrow").items():
+        spec = fms_doer_map_spec(defn, name)
+        got = fms_narrow_values(spec, fms_map_rows(spec), _map_values(defn, None, values),
+                                key, _map_project({"project": project}, values)) if spec else None
+        if got == [] and none.get(key):
+            got = [none[key]]
+        out[key] = got
+    return out
+
+
+def _apply_raise_prefill(defn, raise_fields, project, values):
+    """fms_raise (human): a narrowed answer must be one of its values; a
+    prefilled employee field gets the listed person, whatever was posted."""
+    labels = {f["field_key"]: f.get("label") or f["field_key"] for f in raise_fields or []}
+    for key, allowed in fms_raise_narrow(defn, project, values).items():
+        if not allowed:
+            continue
+        v = str(values.get(key) or "").strip()
+        hit = allowed[0] if len(allowed) == 1 else \
+            next((a for a in allowed if a.lower() == v.lower()), None)
+        if not hit:
+            lab = re.sub(r"\s*\(.*\)\s*$", "", str(labels.get(key, key))) or key
+            raise FmsError(f"Select {lab}: one of {', '.join(allowed)}.")
+        values[key] = hit
+    for key, code in fms_raise_prefill(defn, project, values).items():
+        if code:
+            values[key] = code
+
 
 def _check_raise_doers(defn, project, values):
     """fms_raise: refuse a human raise a required doer map gives nobody."""
@@ -5082,6 +5251,7 @@ def fms_raise(fms_key, task_name, project, values, files, raiser_code, source="m
         project = None
     if human:
         _check_raise_rules(defn, raiser, project, values)
+        _apply_raise_prefill(defn, raise_fields, project, values)
         _check_raise_doers(defn, project, values)
     derived_cols = fms_derived_values(defn, values, project, raiser)
     slot_d = _as_date(slot) or _as_date(values.get("__slot"))
@@ -5340,6 +5510,28 @@ def fms_bulk_enabled(defn):
     """tracker_config.bulk_submit: the FMS offers /fms/<key>/bulk (one step
     submitted for many tasks at once, as FMS Purchase's old bulk complete)."""
     return bool(((defn or {}).get("tracker_config") or {}).get("bulk_submit"))
+
+
+def fms_bulk_filters(defn):
+    """tracker_config.bulk_filters (opt-in): field keys (e.g. ["csq_no",
+    "po_no"]) the bulk page shows as a column with its own filter box.
+    Each -> {"key", "label", "column"}: the tasks column the field fills
+    (or a column of that very name), labelled as its form field.  Pure."""
+    keys = ((defn or {}).get("tracker_config") or {}).get("bulk_filters") or []
+    if isinstance(keys, str):
+        keys = [keys]
+    out = []
+    for k in keys:
+        k = str(k or "").strip()
+        if not k:
+            continue
+        col = fms_field_task_column(defn, k) or k
+        if not _IDENT.match(col):
+            continue
+        label = next((f.get("label") for fs in ((defn or {}).get("forms") or {}).values()
+                      for f in fs if f.get("field_key") == k and f.get("label")), None)
+        out.append({"key": k, "label": label or k, "column": col})
+    return out
 
 
 def fms_bulk_submit(fms_key, task_ids, decision_label, remark, values, files, emp_code,
@@ -6115,9 +6307,10 @@ def _split_updates(defn, updates):
 
 
 def fms_submitters(defn, task):
-    """Who may submit the task's current step: its actual doer, plus the pool
-    MINUS view / cancel-only people (admins, designers) unless the step itself
-    names them as primary / secondary (incl. project-wise doers). In-flight
+    """Who may submit the task's current step: its actual doer, the FMS's super
+    users and the All Access Admins (role 'admin'), plus the pool MINUS
+    view-only designers unless the step itself names them as primary /
+    secondary (incl. project-wise doers). In-flight
     tasks carry old pools that list oversight ids; they never act from those.
     tracker_config.submit_doer_only: of the pool, only the codes the step
     names may submit (the rest of the stored pool only sees the task)."""
@@ -6126,8 +6319,10 @@ def fms_submitters(defn, task):
     for pd in (st.get("project_doers") or {}).values():
         named |= set(_codes(pd.get("primary_emp_code"))) | set(_codes(pd.get("secondary_emp_codes")))
     acc = _load_access()
-    oversight = (acc["admin"] | acc["designer"]) - named
-    supers = acc["fms"].get(int(defn.get("fms_id") or 0), {}).get("superuser", set())
+    # All Access Admins (the 'admin' role) submit any step of any FMS (owner,
+    # 04-Dec-2026); designers who are not admins still only view.
+    oversight = acc["designer"] - acc["admin"] - named
+    supers = acc["fms"].get(int(defn.get("fms_id") or 0), {}).get("superuser", set()) | acc["admin"]
     pool = set(_codes(task.get("pool"))) - oversight
     if (defn.get("tracker_config") or {}).get("submit_doer_only"):
         # tracker_config.submit_doer_only (opt-in; Sales Booking / Direct
@@ -7118,9 +7313,54 @@ def raise_task(fms_key):
             return redirect(url_for("fms_engine.dashboard", fms_key=fms_key))
         except FmsError as e:
             flash(str(e), "danger")
-    return render_template("fms_engine/raise.html", fields=fields, public=False,
-                           employees=_employees_if(fields), form=request.form,
-                           projects=(defn.get("project_values") or []) + _projects_safe(), **_common(defn, emp))
+    projects = (defn.get("project_values") or []) + _projects_safe()
+    choices = None
+    try:
+        choices = fms_raise_when_choices(defn, emp, fields, projects)
+    except Exception:
+        log.exception("raise_when_narrow %s", fms_key)   # the form still works, unnarrowed
+    return render_template("fms_engine/raise.html", fields=fms_apply_raise_when_choices(fields, choices),
+                           public=False, employees=_employees_if(fields), form=request.form,
+                           projects=projects, raise_choices=choices, **_common(defn, emp))
+
+
+@fms_bp.route("/<fms_key>/raise/prefill")
+def raise_prefill(fms_key):
+    """The raise form's live lookups (tracker_config.raise_prefill /
+    raise_narrow) for the answers chosen so far (query: f_<key>, project)."""
+    if "emp_code" not in session:
+        return jsonify({"error": "login"}), 401
+    defn = _route_def(fms_key)
+    emp = _emp()
+    if not fms_can_raise(defn, emp):
+        abort(403)
+    values = {k[2:]: v.strip() for k, v in request.args.items() if k.startswith("f_")}
+    project = (request.args.get("project") or values.get("project") or "").strip()
+    fixed = fms_fixed_project(defn)
+    if fixed:
+        project = fixed
+    if not project:
+        project = next((values.get(f["field_key"]) for f in _raise_fields(defn, emp)
+                        if f.get("type") == "project" and values.get(f["field_key"])), "")
+    try:
+        if project:
+            project = fms_task_project(project, fms_project_rows(),
+                                       defn.get("project_values") or []) or project
+        names = {}
+        pre = fms_raise_prefill(defn, project, values)
+        if any(pre.values()):
+            try:
+                names = {str(e.get("emp_code") or "").strip().upper(): e.get("name") or ""
+                         for e in active_employees()}
+            except Exception:
+                names = {}
+        return jsonify({
+            "prefill": {k: ({"code": c, "name": names.get(c, "")} if c else None)
+                        for k, c in pre.items()},
+            "narrow": fms_raise_narrow(defn, project, values)})
+    except Exception:
+        current_app.logger.exception("raise prefill %s", fms_key)
+        return jsonify({"prefill": {}, "narrow": {}, "error": "lookup failed"})
 
 
 def _employees_if(fields):
@@ -7408,10 +7648,14 @@ def bulk(fms_key):
     rows = sorted((t for t in tasks if str(t["current_stage"] or "").strip() == stage),
                   key=lambda t: t["task_id"])
     cols = [f for f in _raise_fields(defn) if f.get("task_column") and f["type"] != "project"][:8]
+    filters = fms_bulk_filters(defn)
     for t in rows:
         t["cols"] = [t["raw"].get(f["task_column"]) for f in cols]
+        t["filters"] = ["" if t["raw"].get(f["column"]) is None else str(t["raw"].get(f["column"]))
+                        for f in filters]
     fields = defn["forms"].get(int((step or {}).get("form_id") or 0), []) if step else []
     return render_template("fms_engine/bulk.html", rows=rows, cols=cols, stage=stage, step=step,
+                           filters=filters,
                            stage_opts=stage_opts, fields=fields,
                            options=fms_step_options(defn, stage) if step else [],
                            employees=_employees_if(fields), projects=_projects_safe(),

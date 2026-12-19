@@ -326,7 +326,7 @@ def _waiting_notes(to, wa_key, text):
         delay, n = WAIT_FIRST_S, 0
         while n < 6 and not stop.wait(delay):      # at most 6 notes
             try:
-                whatsapp.send_text(to, first if n == 0 else again, f"ea-wait{n}-{wa_key}", reply_to=wa_key)
+                whatsapp.send_text(to, first if n == 0 else again, f"ea-wait{n}-{wa_key}", reply_to=wa_key, priority="high")
             except Exception as exc:  # noqa: BLE001
                 log.warning("waiting note failed: %s", exc)
             delay, n = WAIT_AGAIN_S, n + 1
@@ -336,7 +336,7 @@ def _waiting_notes(to, wa_key, text):
 
 
 def _say(to, wa_key, text, detail):
-    whatsapp.send_text(to, text, f"ea-{wa_key}", reply_to=wa_key)
+    whatsapp.send_text(to, text, f"ea-{wa_key}", reply_to=wa_key, priority="high")
     store.finish_message(wa_key, outcome="replied", reply=text, detail=detail)
 
 
@@ -448,16 +448,16 @@ def _answer(msg, wa_key, phone, kind, invoked, group=None):
     if group and ans.private:
         # Personal detail asked in a group: the answer goes to the asker's own chat.
         whatsapp.send_text(to, _PRIVATE_NOTE.get(ans.language, _PRIVATE_NOTE["en"]).format(
-            name=(person.get("name") or "").split(" ")[0]), f"ea-note-{wa_key}", reply_to=wa_key)
+            name=(person.get("name") or "").split(" ")[0]), f"ea-note-{wa_key}", reply_to=wa_key, priority="high")
         to = phone
-        whatsapp.send_text(to, f"(From your question in {group['name']})\n" + ans.text, f"ea-{wa_key}")
+        whatsapp.send_text(to, f"(From your question in {group['name']})\n" + ans.text, f"ea-{wa_key}", priority="high")
         detail += ", sent privately"
     else:
-        whatsapp.send_text(to, _late_note(msg) + ans.text, f"ea-{wa_key}", reply_to=wa_key)
+        whatsapp.send_text(to, _late_note(msg) + ans.text, f"ea-{wa_key}", reply_to=wa_key, priority="high")
     if ans.pdf:
         data, fname = ans.pdf
         try:
-            whatsapp.send_document(to, data, fname, f"ea-pdf-{wa_key}")
+            whatsapp.send_document(to, data, fname, f"ea-pdf-{wa_key}", priority="high")
             detail += f", PDF {fname} sent"
             _keep_last_pdf(phone, data, fname)
         except Exception as exc:  # noqa: BLE001 - the text answer already went
@@ -465,7 +465,7 @@ def _answer(msg, wa_key, phone, kind, invoked, group=None):
             detail += f", PDF failed: {str(exc)[:120]}"
     for i, (data, fname, mime) in enumerate(ans.files):
         try:
-            whatsapp.send_document(to, data, fname, f"ea-file{i}-{wa_key}", mime=mime)
+            whatsapp.send_document(to, data, fname, f"ea-file{i}-{wa_key}", mime=mime, priority="high")
             detail += f", file {fname} sent"
         except Exception as exc:  # noqa: BLE001
             log.warning("attachment send failed: %s", exc)
@@ -473,7 +473,7 @@ def _answer(msg, wa_key, phone, kind, invoked, group=None):
     if kind == "voice" and config.VOICE_REPLY:
         try:
             audio = voice.speak(ans.spoken_text or ans.text.replace("*", ""), ans.language)
-            whatsapp.send_voice(to, audio, f"ea-voice-{wa_key}")
+            whatsapp.send_voice(to, audio, f"ea-voice-{wa_key}", priority="high")
             detail += ", voice reply sent"
         except Exception as exc:  # noqa: BLE001 - the text answer already went
             log.warning("voice reply failed: %s", exc)
