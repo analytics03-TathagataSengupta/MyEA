@@ -70,11 +70,15 @@ class ChatMemory(unittest.TestCase):
             chat_memory.after_exchange("911", "x", wait=True)              # must not raise
         self.assertEqual(chat_memory.notes("911"), "")
 
-    def test_prune_keeps_90_days(self):
-        self._ex("911", "old", "old", ago_days=100)
+    def test_lifetime_by_default_and_limit_when_set(self):
+        self._ex("911", "old", "old", ago_days=1000)
         self._ex("911", "recent", "recent", ago_days=60)
-        store.prune_history()
-        self.assertEqual(chat_memory.search("911", "", days=90)["found"], 1)
+        with mock.patch.object(config, "HISTORY_KEEP_DAYS", 0):
+            store.prune_history()                                  # lifetime: nothing deleted
+            self.assertEqual(chat_memory.search("911", "", days=5000)["found"], 2)
+        with mock.patch.object(config, "HISTORY_KEEP_DAYS", 90):
+            store.prune_history()
+            self.assertEqual(chat_memory.search("911", "", days=90)["found"], 1)
 
     def test_notes_reach_the_model_and_tool_uses_own_key(self):
         import assistant

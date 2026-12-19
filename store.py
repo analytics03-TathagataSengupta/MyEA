@@ -183,7 +183,10 @@ def get_history(phone, turns, max_age_min):
 
 
 def prune_history(days=None):
-    days = days or getattr(config, "HISTORY_KEEP_DAYS", 90)
+    """Deletes history older than HISTORY_KEEP_DAYS; 0 keeps it for good."""
+    days = days if days is not None else getattr(config, "HISTORY_KEEP_DAYS", 0)
+    if not days:
+        return
     conn().execute("DELETE FROM history WHERE at < ?", (time.time() - days * 86400,))
 
 

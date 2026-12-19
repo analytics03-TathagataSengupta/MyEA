@@ -249,7 +249,8 @@ TOOLS = [
     {
         "name": "chat_history",
         "description": (
-            "Look back at this person's OWN earlier questions and your answers to them (up to 90 days), "
+            "Look back at this person's OWN earlier questions and your answers to them (their whole "
+            "history with you; days: how far back, e.g. 7, 30, 365), "
             "beyond the recent turns you already see: 'what did I ask last week', 'same report as "
             "Monday', 'the ticket you raised for me', 'as I told you before'. query: words to find "
             "(empty = latest exchanges)."),
@@ -257,7 +258,7 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "query": {"type": "string"},
-                "days": {"type": "integer", "minimum": 1, "maximum": 90},
+                "days": {"type": "integer", "minimum": 1, "maximum": 36500},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50},
             },
             "additionalProperties": False,

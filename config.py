@@ -118,7 +118,9 @@ REPLY_TO_UNKNOWN = _flag("REPLY_TO_UNKNOWN", "0")
 # Chat history as context (owner, 19-Dec-2026; chat_memory.py):
 HISTORY_TURNS = int(_env("HISTORY_TURNS", "12"))            # recent exchanges sent with each question
 HISTORY_MAX_AGE_MIN = int(_env("HISTORY_MAX_AGE_MIN", "2880"))   # ... from the last 2 days
-HISTORY_KEEP_DAYS = int(_env("HISTORY_KEEP_DAYS", "90"))    # kept for the chat_history look-back
+# Kept for the chat_history look-back. 0 = for the bot's lifetime, never deleted
+# (owner, 19-Dec-2026: "lifetime").
+HISTORY_KEEP_DAYS = int(_env("HISTORY_KEEP_DAYS", "0") or 0)
 CHAT_PROFILES = _flag("CHAT_PROFILES", "1")                 # running notes per person
 PROFILE_EVERY = int(_env("PROFILE_EVERY", "8") or 8)        # rewrite the notes every N answers
 # WhatsApp groups (owner, 11-Dec-2026: "Group tagging do"): the bot answers a

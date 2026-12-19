@@ -14,7 +14,7 @@ Three layers, per chat (a person's own number, or person-in-a-group):
                      recurring requests, open follow-ups. Sent with every
                      question so the bot "knows" them beyond the recent turns.
   3. Look-back     - the chat_history tool searches the person's own earlier
-                     questions and answers (kept HISTORY_KEEP_DAYS days).
+                     questions and answers (kept for good unless HISTORY_KEEP_DAYS is set).
 
 Only the person's own conversation is ever used for them; notes never hold
 personal fields (phone numbers, DOB, salary, addresses) or secrets.
@@ -122,7 +122,8 @@ def after_exchange(key, name, wait=False):
 def search(key, query="", days=30, limit=20):
     """The person's own earlier exchanges (newest first), optionally only those
     whose question or answer contains all the query's words."""
-    days = max(1, min(int(days or 30), config.HISTORY_KEEP_DAYS))
+    keep = config.HISTORY_KEEP_DAYS or 36500             # 0 = lifetime
+    days = max(1, min(int(days or 30), keep))
     rows = store.conn().execute(
         "SELECT at, role, text FROM history WHERE phone = ? AND at >= ? ORDER BY id",
         (key, time.time() - days * 86400)).fetchall()
