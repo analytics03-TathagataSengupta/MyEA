@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 
 import actions
 import assistant
+import chat_memory
 import config
 import mcp_client
 import store
@@ -430,7 +431,8 @@ def _answer(msg, wa_key, phone, kind, invoked, group=None):
                                phone=phone, pending=pend,
                                handovers=None if group else actions.handovers_for(phone),
                                has_file=bool(actions._media(phone)),
-                               lang_pref=store.get("lang:" + phone), group=group)
+                               lang_pref=store.get("lang:" + phone), group=group,
+                               hist_key=hkey, notes=chat_memory.notes(hkey))
     except mcp_client.NotConnected:
         return _say(to, wa_key, NOT_CONNECTED_MSG, "MCP not connected")
     finally:
@@ -480,6 +482,7 @@ def _answer(msg, wa_key, phone, kind, invoked, group=None):
     store.add_history(hkey, "user", text)
     store.add_history(hkey, "assistant", ans.text)
     store.finish_message(wa_key, outcome="replied", reply=ans.text, detail=detail)
+    chat_memory.after_exchange(hkey, person.get("name") or "")
 
 
 def simulate(phone, text):

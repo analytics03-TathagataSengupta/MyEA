@@ -86,6 +86,9 @@ Change Request = process_change_request_form.tasks; each FMS schema has tasks + 
 (source + id from get_tasks / get_fms_pending), then send_attachment for the files they want; a web \
 link is shared as text. Full-access askers may also send any portal file path found with the data \
 tools (portal: intrasite, milaap, construction_erp, document_control, exec).
+- MEMORY: you see this person's recent turns and your notes about them (context line). When \
+they refer to something earlier that you don't see ("same as last time", "the one I asked on \
+Monday", "as I said before"), call chat_history to look it up instead of asking them to repeat.
 - READING FILES: you can open and read files, not only pass them on. A file they sent on WhatsApp \
 (photo of a challan, bill, site issue, a screenshot of a portal page, a PDF, an Excel sheet) -> \
 read_last_file, then use what is in it: answer their question, extract figures, check it against the \
@@ -240,6 +243,23 @@ TOOLS = [
                 "portal": {"type": "string", "description": "Default intrasite. Others: milaap, construction_erp, document_control, exec (full access)."},
             },
             "required": ["path"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "chat_history",
+        "description": (
+            "Look back at this person's OWN earlier questions and your answers to them (up to 90 days), "
+            "beyond the recent turns you already see: 'what did I ask last week', 'same report as "
+            "Monday', 'the ticket you raised for me', 'as I told you before'. query: words to find "
+            "(empty = latest exchanges)."),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "days": {"type": "integer", "minimum": 1, "maximum": 90},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+            },
             "additionalProperties": False,
         },
     },
@@ -612,6 +632,12 @@ def _run_tool(scope, name, args, state):
         files = attachments.task_attachments(scope, args.get("source"), args.get("task_id"), args.get("fms_db"))
         state["allowed_files"].update((f.get("portal"), f.get("path")) for f in files if f.get("path"))
         return {"files": files} if files else {"files": [], "note": "No attachment on this task."}
+    if name == "chat_history":
+        import chat_memory
+        if not state.get("hist_key"):
+            return {"found": 0, "exchanges": []}
+        return chat_memory.search(state["hist_key"], args.get("query") or "", args.get("days") or 30,
+                                  args.get("limit") or 20)
     if name in ("read_last_file", "read_attachment"):
         import file_reader
         if state["read"] >= 5:
@@ -691,7 +717,7 @@ def _clip(text):
 
 
 def answer(scope, message_text, history, was_voice=False, invoked=False, phone=None, pending=None,
-           handovers=None, has_file=False, lang_pref=None, group=None):
+           handovers=None, has_file=False, lang_pref=None, group=None, hist_key=None, notes=""):
     """Runs the tool loop. Returns an Answer (possibly silent)."""
     me = scope.me
     t_now = tasks.now()
@@ -706,6 +732,8 @@ def answer(scope, message_text, history, was_voice=False, invoked=False, phone=N
         + (f" Leave handovers waiting for THIS person's answer as HOD: {json.dumps(handovers)}." if handovers else "")
         + (" They have sent a file on WhatsApp in the last few minutes: read_last_file opens it; "
            "attach_last_file attaches it to a portal action." if has_file else "")
+        + (f" What you remember about this person from earlier chats (your own notes; use them, "
+           f"don't repeat them back): {notes}" if notes else "")
         + (f" GROUP CHAT: this came from the WhatsApp group {group.get('name')!r} where they tagged you; "
            "every member reads your reply. Answer what is fine for the whole group (project status, a "
            "task's status, how-to, counts). Anyone's personal task list, scores, performance or HR-like "
@@ -722,7 +750,8 @@ def answer(scope, message_text, history, was_voice=False, invoked=False, phone=N
     tools = tools_for(scope)
     if group:                    # no confirmed changes from a group chat
         tools = [t for t in tools if "prepare" not in t["name"]]
-    state = {"pdf": None, "files": [], "allowed_files": set(), "phone": phone, "inline": [], "read": 0}
+    state = {"pdf": None, "files": [], "allowed_files": set(), "phone": phone, "inline": [], "read": 0,
+             "hist_key": hist_key or phone}
 
     def done(ans):
         if not ans.silent:

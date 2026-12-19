@@ -115,8 +115,12 @@ TRIGGER_TAG = _env("TRIGGER_TAG", "")   # owner, 03-Dec-2026: no tag; every mess
 VOICE_AFTER_TAG_MIN = int(_env("VOICE_AFTER_TAG_MIN", "5") or 0)
 # For untagged traffic (TRIGGER_TAG empty) only: answer unknown numbers?
 REPLY_TO_UNKNOWN = _flag("REPLY_TO_UNKNOWN", "0")
-HISTORY_TURNS = int(_env("HISTORY_TURNS", "6"))   # prior exchanges kept per chat
-HISTORY_MAX_AGE_MIN = int(_env("HISTORY_MAX_AGE_MIN", "120"))
+# Chat history as context (owner, 19-Dec-2026; chat_memory.py):
+HISTORY_TURNS = int(_env("HISTORY_TURNS", "12"))            # recent exchanges sent with each question
+HISTORY_MAX_AGE_MIN = int(_env("HISTORY_MAX_AGE_MIN", "2880"))   # ... from the last 2 days
+HISTORY_KEEP_DAYS = int(_env("HISTORY_KEEP_DAYS", "90"))    # kept for the chat_history look-back
+CHAT_PROFILES = _flag("CHAT_PROFILES", "1")                 # running notes per person
+PROFILE_EVERY = int(_env("PROFILE_EVERY", "8") or 8)        # rewrite the notes every N answers
 # WhatsApp groups (owner, 11-Dec-2026: "Group tagging do"): the bot answers a
 # group message only when tagged: an @mention of its number, or one of the
 # GROUP_TAGS words. Untagged group traffic is never logged or sent to a model.
