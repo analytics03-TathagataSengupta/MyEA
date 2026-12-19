@@ -110,5 +110,45 @@ class McpRateRetry(unittest.TestCase):
                     mcp_client.call_tool("run_query", {})
 
 
+class LongAnswersAndFastMode(unittest.TestCase):
+    def test_long_text_splits_on_lines_and_keeps_everything(self):
+        import whatsapp
+        text = "\n".join(f"• Task {i}: due 18:00" for i in range(600))
+        sent = []
+        with mock.patch.object(whatsapp, "_send", lambda body, key: sent.append((body, key)) or {"ok": 1}):
+            whatsapp.send_text("91", text, "k1", reply_to="w1")
+        self.assertGreater(len(sent), 1)
+        self.assertEqual(sent[0][0].get("replyToWaKey"), "w1")
+        self.assertNotIn("replyToWaKey", sent[1][0])
+        self.assertEqual(len({k for _, k in sent}), len(sent))           # distinct idempotency keys
+        joined = "\n".join(b["text"].split("\n", 1)[1] for b, _ in sent)
+        self.assertEqual(joined.count("• Task"), 600)
+        with mock.patch.object(whatsapp, "_send", lambda body, key: sent.append((body, key))):
+            sent.clear()
+            whatsapp.send_text("91", "short", "k2")
+            self.assertEqual(sent[0][0]["text"], "short")
+
+    def test_fast_mode_falls_back_to_standard(self):
+        import anthropic
+        import assistant
+        calls = []
+
+        class _M:
+            def create(self, **kw):
+                calls.append(kw.get("speed"))
+                if kw.get("speed") == "fast":
+                    raise anthropic.RateLimitError("fast busy", response=mock.Mock(status_code=429, headers={}),
+                                                   body=None)
+                return "ok"
+        client = type("C", (), {"beta": type("B", (), {"messages": _M()})()})()
+        with mock.patch.object(assistant, "_anthropic", lambda: client), \
+                mock.patch.object(config, "CLAUDE_SPEED", "fast"), \
+                mock.patch.object(assistant, "_fast_off_until", [0.0]):
+            self.assertEqual(assistant._call(model="m"), "ok")
+            self.assertEqual(calls, ["fast", None])
+            self.assertEqual(assistant._call(model="m"), "ok")          # resting: standard straight away
+            self.assertEqual(calls, ["fast", None, None])
+
+
 if __name__ == "__main__":
     unittest.main()

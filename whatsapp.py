@@ -113,11 +113,37 @@ def _send(body, idem_key):
     return _check(r)
 
 
+PART_CHARS = 4000     # long answers go out as several messages, split on line breaks
+
+
+def _parts(text, size=PART_CHARS):
+    text = text or ""
+    out = []
+    while len(text) > size:
+        cut = text.rfind("\n", 0, size)
+        if cut < size // 2:
+            cut = text.rfind(" ", 0, size)
+        if cut < size // 2:
+            cut = size
+        out.append(text[:cut].rstrip())
+        text = text[cut:].lstrip("\n")
+    out.append(text)
+    return [p for p in out if p.strip()] or [""]
+
+
 def send_text(to, text, idem_key, reply_to=None):
-    body = {"to": to, "type": "text", "text": text}
-    if reply_to:
-        body["replyToWaKey"] = reply_to
-    return _send(body, idem_key)
+    """One WhatsApp text; a very long one is sent as numbered parts (the first
+    replies to the question). Returns the first part's result."""
+    parts = _parts(text)
+    first = None
+    for i, p in enumerate(parts):
+        body = {"to": to, "type": "text",
+                "text": p if len(parts) == 1 else f"({i + 1}/{len(parts)})\n{p}"}
+        if reply_to and i == 0:
+            body["replyToWaKey"] = reply_to
+        r = _send(body, idem_key if i == 0 else f"{idem_key}-p{i + 1}")
+        first = first if first is not None else r
+    return first
 
 
 def send_document(to, data, file_name, idem_key, caption="", mime="application/pdf", reply_to=None):

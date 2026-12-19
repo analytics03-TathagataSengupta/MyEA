@@ -21,6 +21,7 @@ stay_silent and the owner replies themselves.
 import json
 import logging
 import re
+import time
 
 import anthropic
 
@@ -118,8 +119,9 @@ letters (hinglish). English → English (en).
 Numbers, dates and times in digits.
 
 WHATSAPP STYLE
-- Short. Lead with the answer ("You have 3 pending tasks today"). Then at most ~12 task lines: \
-"• Task name: due 18:00" grouped by person when several people. Say how many more if cut.
+- Lead with the answer ("You have 3 pending tasks today"), then give the FULL answer the question \
+needs: no line limit (owner, 19-Dec-2026). Task lines as "• Task name: due 18:00", grouped by \
+person when several people. Very long lists also go in a PDF.
 - *bold* with single asterisks only; no markdown tables, headers or links.
 - Say the period you used. If a source failed, say that list may be incomplete.
 
@@ -545,18 +547,39 @@ class Answer:
         self.private = False       # group chat: send to the asker's own chat instead
 
 
-# Room for max-effort thinking plus the answer; large outputs must stream.
-MAX_OUT_TOKENS = 64000
+# No cap on answer length (owner, 19-Dec-2026): the model's maximum output.
+# Large outputs must stream (_call).
+MAX_OUT_TOKENS = 128000
+
+
+_fast_off_until = [0.0]
 
 
 def _call(**kw):
     """One model turn. Streams (get_final_message) so long max-effort turns do
-    not hit HTTP timeouts; a client without streaming (tests) uses create."""
+    not hit HTTP timeouts; a client without streaming (tests) uses create.
+    Fast mode (config.CLAUDE_SPEED=fast, owner 19-Dec-2026: "make it the
+    fastest") when available; if it is rate-limited or refused, the turn is
+    retried at standard speed and fast mode rests for 10 minutes."""
     m = _anthropic().beta.messages
-    if hasattr(m, "stream"):
-        with m.stream(**kw) as s:
-            return s.get_final_message()
-    return m.create(**kw)
+    fast = config.CLAUDE_SPEED == "fast" and time.time() >= _fast_off_until[0]
+
+    def run(args):
+        if hasattr(m, "stream"):
+            with m.stream(**args) as s:
+                return s.get_final_message()
+        return m.create(**args)
+    if not fast:
+        return run(kw)
+    try:
+        return run(dict(kw, speed="fast"))
+    except (anthropic.RateLimitError, anthropic.BadRequestError, anthropic.PermissionDeniedError) as exc:
+        if isinstance(exc, anthropic.BadRequestError) and "speed" not in str(exc).lower() \
+                and "fast" not in str(exc).lower():
+            raise
+        log.warning("fast mode unavailable (%s); standard speed for 10 min", str(exc)[:120])
+        _fast_off_until[0] = time.time() + 600
+        return run(kw)
 
 
 def _anthropic():
