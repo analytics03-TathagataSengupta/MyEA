@@ -301,7 +301,11 @@ def wa_webhook():
 
 @app.route("/healthz")
 def healthz():
-    return jsonify(ok=True, poller=worker.status().get("running"))
+    st = worker.status()
+    last = st.get("last_ok")
+    return jsonify(ok=True, poller=st.get("running"),
+                   last_poll_seconds_ago=round(time.time() - last) if last else None,
+                   poll_error=bool(st.get("last_error")))
 
 
 # The poller starts with the app (once per machine; see worker.start).

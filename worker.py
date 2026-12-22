@@ -10,6 +10,7 @@ skips a message. Only one poller may run per database: a lock file guards it
 
 import fcntl
 import logging
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -26,8 +27,16 @@ _state = {"running": False, "last_ok": None, "last_error": None}
 _lock_file = None
 
 
+_STALE = 180                # no poll cycle for this long = the poller is hung
+_beat = {"t": time.time()}  # last finished poll cycle, in this process
+
+
 def _publish():
-    store.put(_K_STATE, dict(_state, heartbeat=time.time()))
+    _beat["t"] = time.time()
+    try:
+        store.put(_K_STATE, dict(_state, heartbeat=_beat["t"], pid=os.getpid()))
+    except Exception as exc:  # noqa: BLE001 - a store hiccup must not kill polling
+        log.warning("poller state not saved: %s", exc)
 
 
 def status():
@@ -87,21 +96,63 @@ def _loop():
         time.sleep(config.WA_POLL_SECONDS)
 
 
+def _supervised():
+    """Runs the poll loop for good: if it ever stops, it starts again."""
+    while True:
+        try:
+            _loop()
+        except BaseException as exc:  # noqa: BLE001 - the loop must never end
+            log.error("poll loop stopped (%s); restarting", exc)
+            time.sleep(5)
+
+
+def _watchdog():
+    """A poller with no finished cycle for _STALE seconds is hung (a call that
+    never returns). Exit this process: gunicorn starts a fresh worker, and the
+    other worker, waiting on the lock, takes over polling at once."""
+    while True:
+        time.sleep(30)
+        if time.time() - _beat["t"] > _STALE:
+            log.error("poller hung for %ds; restarting this worker", int(time.time() - _beat["t"]))
+            os._exit(3)
+
+
+def _take_over():
+    _state["running"] = True
+    _publish()
+    threading.Thread(target=_supervised, name="ea-poller", daemon=True).start()
+    threading.Thread(target=_watchdog, name="ea-poller-watchdog", daemon=True).start()
+    log.info("poller started (pid %s)", os.getpid())
+    import scheduler
+    scheduler.start()                  # feature jobs run in the poller's process only
+
+
+def _standby():
+    """In the worker that did not get the lock: wait for it. The lock frees the
+    moment the polling process ends, so polling never stays off."""
+    while True:
+        time.sleep(10)
+        try:
+            fcntl.flock(_lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            continue
+        _take_over()
+        return
+
+
 def start():
-    """Starts the poller once per machine (file lock), if polling is on."""
+    """Starts the poller once per machine (file lock), if polling is on. A
+    worker that does not get the lock stands by and takes over if the polling
+    worker ends."""
     global _lock_file
-    if config.WA_INBOUND_MODE != "poll" or _state["running"]:
+    if config.WA_INBOUND_MODE != "poll" or _lock_file is not None:
         return False
     config.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     _lock_file = open(config.DB_PATH.parent / "poller.lock", "w")
     try:
         fcntl.flock(_lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        return False            # another process polls
-    _state["running"] = True
-    _publish()
-    threading.Thread(target=_loop, name="ea-poller", daemon=True).start()
-    log.info("poller started")
-    import scheduler
-    scheduler.start()                  # feature jobs run in the poller's process only
+        threading.Thread(target=_standby, name="ea-poller-standby", daemon=True).start()
+        return False            # another process polls; this one stands by
+    _take_over()
     return True
