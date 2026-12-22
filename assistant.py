@@ -19,6 +19,7 @@ stay_silent and the owner replies themselves.
 """
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import re
 import time
@@ -936,32 +937,37 @@ def answer(scope, message_text, history, was_voice=False, invoked=False, phone=N
             return done(Answer(text=text)) if text else Answer(silent=True, reason="no answer")
 
         messages.append({"role": "assistant", "content": resp.content})
-        results = []
         if any(c.name in _FULL_MCP or c.name.startswith(("insight_", "export_", "budget_", "vendor_", "project_"))
                for c in calls):
             effort = config.ANALYTICS_EFFORT        # it turned into an analysis: think it through
-        for c in calls:
+        def one(c):
             try:
                 out = _run_tool(scope, c.name, c.input or {}, state)
-                results.append({"type": "tool_result", "tool_use_id": c.id,
+                return ({"type": "tool_result", "tool_use_id": c.id,
                                 "content": _clip(json.dumps(out, default=str, ensure_ascii=False))})
             except (tasks.ScopeError, mcp_client.MCPError, attachments.AttachmentError,
                     writes.WriteError, db_direct.DirectDBError, highrise_direct.HighRiseError,
                     bwms_client.BWMSError) as exc:
-                results.append({"type": "tool_result", "tool_use_id": c.id, "is_error": True,
+                return ({"type": "tool_result", "tool_use_id": c.id, "is_error": True,
                                 "content": str(exc)})
             except Exception as exc:  # noqa: BLE001 - the model explains the failure
                 if exc.__class__.__name__ == "NotConnected":
                     # One source down must not sink the answer: the model goes on
                     # with direct MySQL / HighRise and says what it could not read.
-                    results.append({"type": "tool_result", "tool_use_id": c.id, "is_error": True,
+                    return ({"type": "tool_result", "tool_use_id": c.id, "is_error": True,
                                     "content": "The MCP data server is not connected just now; use the "
                                                "other sources (direct data, HighRise) and say what you "
                                                "could not check."})
-                    continue
                 log.exception("tool %s failed", c.name)
-                results.append({"type": "tool_result", "tool_use_id": c.id, "is_error": True,
+                return ({"type": "tool_result", "tool_use_id": c.id, "is_error": True,
                                 "content": f"The task system could not be read just now ({str(exc)[:200]})."})
+        # Independent lookups run at the same time (a slow source no longer
+        # holds up the others); anything that prepares a change stays in order.
+        if len(calls) > 1 and not any(c.name.startswith("prepare") for c in calls):
+            with ThreadPoolExecutor(max_workers=min(4, len(calls))) as pool:
+                results = list(pool.map(one, calls))
+        else:
+            results = [one(c) for c in calls]
         if step >= WRAP_UP_AT:
             # Running out of rounds: answer with what is known so far rather
             # than go silent (owner, 09-Dec-2026: "silent, too many steps").

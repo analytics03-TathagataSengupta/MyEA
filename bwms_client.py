@@ -70,13 +70,15 @@ def _all(project=None, status=None):
         params["project"] = project
     if status:
         params["status"] = status
-    bills, page = [], 1
-    while True:
-        body = _get("/bills", {**params, "page": page}) or {}
-        bills.extend(body.get("data") or [])
-        if page >= int(body.get("total_pages") or 1) or page >= 50:
-            break
-        page += 1
+    # Page 1 says how many pages there are; the rest are fetched together.
+    first = _get("/bills", {**params, "page": 1}) or {}
+    bills = list(first.get("data") or [])
+    last = min(int(first.get("total_pages") or 1), 50)
+    if last > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for body in pool.map(lambda n: _get("/bills", {**params, "page": n}) or {}, range(2, last + 1)):
+                bills.extend(body.get("data") or [])
     with _lock:
         _cache.update(at=time.time(), key=key, bills=bills)
     return bills
