@@ -29,6 +29,7 @@ import actions
 import attachments
 import whatsapp
 import config
+import db_direct
 import features
 import guide
 import highrise_direct
@@ -542,6 +543,31 @@ _FULL_MCP = {"data_search": "search_objects", "data_describe": "describe_table",
 _TOOL_ORDER = [t["name"] for t in TOOLS]
 
 
+def _direct_data(name, a):
+    """data_search / data_describe / data_query over direct read-only MySQL
+    (fallback when the MCP server is not connected)."""
+    def lit(v):
+        return "'" + str(v).replace("\\", "\\\\").replace("'", "''") + "'"
+    if name == "data_search":
+        pat = str(a.get("pattern") or "").strip()[:80]
+        rows = db_direct.query(
+            "SELECT TABLE_SCHEMA AS db, TABLE_NAME AS tbl, COLUMN_NAME AS col FROM information_schema.COLUMNS "
+            f"WHERE TABLE_SCHEMA NOT IN ('mysql','sys','performance_schema','information_schema') "
+            f"AND (TABLE_NAME LIKE {lit('%' + pat + '%')} OR COLUMN_NAME LIKE {lit('%' + pat + '%')}) "
+            "ORDER BY TABLE_SCHEMA, TABLE_NAME LIMIT 300", limit=300)
+        return {"source": "direct MySQL (MCP not connected)", "matches": rows}
+    if name == "data_describe":
+        rows = db_direct.query(
+            "SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, IS_NULLABLE AS nullable FROM information_schema.COLUMNS "
+            f"WHERE TABLE_SCHEMA = {lit(a.get('database'))} AND TABLE_NAME = {lit(a.get('table'))} "
+            "ORDER BY ORDINAL_POSITION", limit=500)
+        return {"source": "direct MySQL (MCP not connected)", "database": a.get("database"),
+                "table": a.get("table"), "columns": rows}
+    rows = db_direct.query(str(a.get("sql") or ""), limit=int(a.get("limit") or 200))
+    return {"source": "direct MySQL (MCP not connected); name tables as schema.table",
+            "rows": rows, "row_count": len(rows)}
+
+
 _SYSTEM_FULL = None
 
 
@@ -747,7 +773,14 @@ def _run_tool(scope, name, args, state):
             a["format"] = "json"
         if name.startswith("highrise_"):
             return highrise_direct.call(_FULL_MCP[name], a)
-        return mcp_client.call_tool(_FULL_MCP[name], a)
+        try:
+            return mcp_client.call_tool(_FULL_MCP[name], a)
+        except mcp_client.NotConnected:
+            # MCP down or its token refused: the same read-only question over
+            # direct MySQL when the bot has it (db_direct: READ ONLY session).
+            if not db_direct.configured():
+                raise
+            return _direct_data(name, a)
     if name == "get_fms_pending":
         return tasks.get_fms_pending(scope, who=args.get("who") or "me")
     if name == "get_em_score":
@@ -893,12 +926,18 @@ def answer(scope, message_text, history, was_voice=False, invoked=False, phone=N
                 results.append({"type": "tool_result", "tool_use_id": c.id,
                                 "content": _clip(json.dumps(out, default=str, ensure_ascii=False))})
             except (tasks.ScopeError, mcp_client.MCPError, attachments.AttachmentError,
-                    writes.WriteError) as exc:
+                    writes.WriteError, db_direct.DirectDBError, highrise_direct.HighRiseError) as exc:
                 results.append({"type": "tool_result", "tool_use_id": c.id, "is_error": True,
                                 "content": str(exc)})
             except Exception as exc:  # noqa: BLE001 - the model explains the failure
                 if exc.__class__.__name__ == "NotConnected":
-                    raise
+                    # One source down must not sink the answer: the model goes on
+                    # with direct MySQL / HighRise and says what it could not read.
+                    results.append({"type": "tool_result", "tool_use_id": c.id, "is_error": True,
+                                    "content": "The MCP data server is not connected just now; use the "
+                                               "other sources (direct data, HighRise) and say what you "
+                                               "could not check."})
+                    continue
                 log.exception("tool %s failed", c.name)
                 results.append({"type": "tool_result", "tool_use_id": c.id, "is_error": True,
                                 "content": f"The task system could not be read just now ({str(exc)[:200]})."})
