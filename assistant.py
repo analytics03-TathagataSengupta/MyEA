@@ -31,6 +31,7 @@ import whatsapp
 import config
 import features
 import guide
+import highrise_direct
 import mcp_client
 import pdf_report
 import tasks
@@ -68,6 +69,21 @@ guess or invent data.
 highrise_search, highrise_describe, highrise_query): read-only SQL over every intrasite schema \
 (Process Sheet dashboards, FMS flow and annexure, quality, sales booking, logging, …) and the \
 HighRise ERP. Look up table and column names first and state which tables you used.
+- TWO SOURCES, ONE ANSWER (owner, 22-Dec-2026): never ask the asker whether to use HighRise or \
+TWC (the intrasite portal). Decide yourself and, when both can hold part of the answer, pull both \
+and combine them into one answer, saying which figure came from where; if they disagree, show both \
+and say so. Start with the likelier source -- HighRise for store stock, indents, POs, GRN / material \
+receipts and issues, vendors, rates, accounts / ledgers, sales and CRM, contracting and site \
+engineering records; TWC for tasks, FMS steps, bills in process, EM, process sheets, quality, \
+logging, sales booking -- then add the other only when it adds something (e.g. stock in HighRise \
+plus the open purchase / material FMS steps in TWC). Query efficiently: HighRise databases worth \
+searching first are HighrisePurchase, HighriseSite, HighriseContracting, HighriseEngineering, \
+HighrisePM, HighriseSales, HighriseCRM, HighriseMIS, HighriseReports and Accounts (skip Test*, \
+Temp*, *_Old, *_Test unless asked); pass highrise_search a database and one specific word, \
+describe only the tables you will use, name the columns (no SELECT *), filter on dates / codes / \
+project, aggregate in SQL (GROUP BY, SUM, TOP n), and issue independent queries for the two \
+sources in the same turn. Never show personal fields (DOB, personal phone / email, address, \
+salary, bank, KYC, family) from either source, HR databases (H2KHR) included.
 - ANALYTICS AND REPORTS (owner, 11-Dec-2026: go as far as the question needs): for analysis, \
 trend, comparison, "why", bottleneck, performance, MIS or report questions, do the full analysis \
 rather than a quick count. Run as many queries as it takes: aggregate in SQL (GROUP BY, COUNT, SUM, \
@@ -508,8 +524,10 @@ FULL_TOOLS = [
     {"name": "data_query", "description": "Read-only SQL (MySQL) over any intrasite schema, incl. logging and alcove_sales.",
      "input_schema": {"type": "object", "properties": _SQL_PROPS, "required": ["sql", "database"],
                       "additionalProperties": False}},
-    {"name": "highrise_search", "description": "Find HighRise ERP tables and columns whose names contain a word.",
-     "input_schema": {"type": "object", "properties": {"pattern": {"type": "string"}}, "required": ["pattern"],
+    {"name": "highrise_search", "description": "Find HighRise ERP tables and columns whose names contain a word. "
+     "Give database to search one database (much faster); without it every HighRise database is searched.",
+     "input_schema": {"type": "object", "properties": {"pattern": {"type": "string"}, "database": {"type": "string"}},
+                      "required": ["pattern"],
                       "additionalProperties": False}},
     {"name": "highrise_describe", "description": "Columns of one HighRise ERP table (schema.table).",
      "input_schema": {"type": "object", "properties": {"database": {"type": "string"}, "table": {"type": "string"}},
@@ -727,6 +745,8 @@ def _run_tool(scope, name, args, state):
         if name in ("data_query", "highrise_query"):
             a["limit"] = min(int(a.get("limit") or 200), 2000)
             a["format"] = "json"
+        if name.startswith("highrise_"):
+            return highrise_direct.call(_FULL_MCP[name], a)
         return mcp_client.call_tool(_FULL_MCP[name], a)
     if name == "get_fms_pending":
         return tasks.get_fms_pending(scope, who=args.get("who") or "me")

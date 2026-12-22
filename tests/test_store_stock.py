@@ -2,6 +2,7 @@ import unittest
 from unittest import mock
 
 import features
+import highrise_direct
 import mcp_client
 import tasks
 from features import _highrise_stock as hr
@@ -101,7 +102,8 @@ class Base(unittest.TestCase):
         p1 = mock.patch.object(hr, "HR_MAP", SAMPLE_MAP)
         p2 = mock.patch.object(mcp_client, "call_tool", self.hr)
         p3 = mock.patch.object(purchase, "purchase_list", return_value=PIPE)
-        for p in (p1, p2, p3):
+        p4 = mock.patch.object(highrise_direct, "configured", return_value=False)   # MCP path, as faked
+        for p in (p1, p2, p3, p4):
             p.start()
             self.addCleanup(p.stop)
 

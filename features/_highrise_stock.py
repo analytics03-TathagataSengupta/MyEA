@@ -91,14 +91,14 @@ def scrub(row, full_access):
 def hr_q(sql, limit=200):
     if not mapped():
         raise HighRiseUnavailable("HighRise store tables are not mapped yet")
-    import mcp_client
+    import highrise_direct
     try:
-        out = mcp_client.call_tool("highrise_query", {"sql": " ".join(sql.split()), "database": HR_MAP["db"],
+        out = highrise_direct.call("highrise_query", {"sql": " ".join(sql.split()), "database": HR_MAP["db"],
                                                        "limit": int(limit), "format": "json"})
     except Exception as exc:  # noqa: BLE001 - VM off, not configured, denied, rate limit
         msg = str(exc)
         if "not reachable" in msg:
-            raise HighRiseUnavailable("the HighRise server is down (its VM is off)") from exc
+            raise HighRiseUnavailable("the HighRise server is down or not reachable just now") from exc
         raise HighRiseUnavailable("HighRise could not be read just now") from exc
     if not isinstance(out, dict):
         raise HighRiseUnavailable("unexpected reply from HighRise")

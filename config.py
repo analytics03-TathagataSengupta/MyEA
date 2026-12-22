@@ -61,6 +61,13 @@ MCP_EXPECTED_EMAIL = _env("MCP_EXPECTED_EMAIL", "analytics3@alcoverealty.in").lo
 # disconnect the bot. Needs ALCOVE_MCP_ALLOW_STATIC_TOKENS=1 on that server.
 MCP_TOKEN = _env("MCP_TOKEN")
 
+# ── HighRise ERP (SQL Server), direct read-only (highrise_direct.py) ─────
+# Empty HIGHRISE_HOST = HighRise only through the MCP server's highrise_* tools.
+HIGHRISE_HOST = _env("HIGHRISE_HOST")
+HIGHRISE_PORT = int(_env("HIGHRISE_PORT", "1433") or 1433)
+HIGHRISE_USER = _env("HIGHRISE_USER")
+HIGHRISE_PASSWORD = _env("HIGHRISE_PASSWORD")
+
 # ── Direct MySQL (read-only) ──────────────────────────────────────────────
 # auto: MySQL when configured and reachable, else the MCP server.
 DATA_SOURCE = _env("DATA_SOURCE", "auto").lower()
