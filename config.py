@@ -61,6 +61,10 @@ MCP_EXPECTED_EMAIL = _env("MCP_EXPECTED_EMAIL", "analytics3@alcoverealty.in").lo
 # disconnect the bot. Needs ALCOVE_MCP_ALLOW_STATIC_TOKENS=1 on that server.
 MCP_TOKEN = _env("MCP_TOKEN")
 
+# ── BWMS (Billing Workflow & Monitoring System) read-only API (bwms_client.py) ──
+BWMS_API_BASE = _env("BWMS_API_BASE", "https://workflow.alcoverealty.in/api/external")
+BWMS_API_KEY = _env("BWMS_API_KEY")
+
 # ── HighRise ERP (SQL Server), direct read-only (highrise_direct.py) ─────
 # Empty HIGHRISE_HOST = HighRise only through the MCP server's highrise_* tools.
 HIGHRISE_HOST = _env("HIGHRISE_HOST")

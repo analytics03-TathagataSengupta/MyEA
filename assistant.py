@@ -27,6 +27,7 @@ import anthropic
 
 import actions
 import attachments
+import bwms_client
 import whatsapp
 import config
 import db_direct
@@ -67,7 +68,7 @@ HighRise ERP and free-form data questions are for full-access askers only: for a
 politely that this needs full access. If a tool says someone is out of scope, say so; never \
 guess or invent data.
 - Full-access askers also have the data tools (data_search, data_describe, data_query, \
-highrise_search, highrise_describe, highrise_query): read-only SQL over every intrasite schema \
+highrise_search, highrise_describe, highrise_query, bwms_bills): read-only SQL over every intrasite schema \
 (Process Sheet dashboards, FMS flow and annexure, quality, sales booking, logging, …) and the \
 HighRise ERP. Look up table and column names first and state which tables you used.
 - TWO SOURCES, ONE ANSWER (owner, 22-Dec-2026): never ask the asker whether to use HighRise or \
@@ -83,7 +84,10 @@ HighrisePM, HighriseSales, HighriseCRM, HighriseMIS, HighriseReports and Account
 Temp*, *_Old, *_Test unless asked); pass highrise_search a database and one specific word, \
 describe only the tables you will use, name the columns (no SELECT *), filter on dates / codes / \
 project, aggregate in SQL (GROUP BY, SUM, TOP n), and issue independent queries for the two \
-sources in the same turn. Never show personal fields (DOB, personal phone / email, address, \
+sources in the same turn. BWMS (bwms_bills) is the live bill workflow: use it for a bill's \
+current step, holder, payment status, hold / release, and its trail, and group_by for counts and \
+amounts; the bills in TWC (get_tasks / data_query on bill_erp_data) are a 5-minute copy plus the ERP \
+tokens, so combine them for ERP + BWMS totals. Never show personal fields (DOB, personal phone / email, address, \
 salary, bank, KYC, family) from either source, HR databases (H2KHR) included.
 - ANALYTICS AND REPORTS (owner, 11-Dec-2026: go as far as the question needs): for analysis, \
 trend, comparison, "why", bottleneck, performance, MIS or report questions, do the full analysis \
@@ -533,6 +537,18 @@ FULL_TOOLS = [
     {"name": "highrise_describe", "description": "Columns of one HighRise ERP table (schema.table).",
      "input_schema": {"type": "object", "properties": {"database": {"type": "string"}, "table": {"type": "string"}},
                       "required": ["database", "table"], "additionalProperties": False}},
+    {"name": "bwms_bills", "description": "Live bills from BWMS (Billing Workflow & Monitoring System): "
+     "ref = a BWMS token (BWMS-...: that bill with its full step trail) or a bill no. / vendor / PO-WO no. "
+     "to search; filters project (code, e.g. DUET, ORIGYN), status (InProcess, AtAccounts, Archived, Cancelled), "
+     "payment_status, holder (who has it now), step (current step name); group_by (status, payment_status, "
+     "project, category, vendor, step, holder) returns counts and amount totals instead of rows.",
+     "input_schema": {"type": "object", "properties": {
+         "ref": {"type": "string"}, "project": {"type": "string"}, "status": {"type": "string"},
+         "payment_status": {"type": "string"}, "holder": {"type": "string"}, "step": {"type": "string"},
+         "group_by": {"type": "string", "enum": ["status", "payment_status", "project", "category", "vendor",
+                                                 "step", "holder"]},
+         "limit": {"type": "integer", "minimum": 1, "maximum": 200}},
+         "additionalProperties": False}},
     {"name": "highrise_query", "description": "Read-only SQL (SQL Server) over the HighRise ERP.",
      "input_schema": {"type": "object", "properties": _SQL_PROPS, "required": ["sql", "database"],
                       "additionalProperties": False}},
@@ -764,6 +780,10 @@ def _run_tool(scope, name, args, state):
         state["files"].append((data, fname, mime))
         return {"ok": True, "file_name": fname, "size_bytes": len(data),
                 "note": "The file will be sent with your reply."}
+    if name == "bwms_bills":
+        if not scope.all_access:            # never offered, but never trusted either
+            raise tasks.ScopeError("This needs full access.")
+        return bwms_client.bills(**{k: v for k, v in args.items() if v not in (None, "")})
     if name in _FULL_MCP:
         if not scope.all_access:            # never offered, but never trusted either
             raise tasks.ScopeError("This needs full access.")
@@ -926,7 +946,8 @@ def answer(scope, message_text, history, was_voice=False, invoked=False, phone=N
                 results.append({"type": "tool_result", "tool_use_id": c.id,
                                 "content": _clip(json.dumps(out, default=str, ensure_ascii=False))})
             except (tasks.ScopeError, mcp_client.MCPError, attachments.AttachmentError,
-                    writes.WriteError, db_direct.DirectDBError, highrise_direct.HighRiseError) as exc:
+                    writes.WriteError, db_direct.DirectDBError, highrise_direct.HighRiseError,
+                    bwms_client.BWMSError) as exc:
                 results.append({"type": "tool_result", "tool_use_id": c.id, "is_error": True,
                                 "content": str(exc)})
             except Exception as exc:  # noqa: BLE001 - the model explains the failure
