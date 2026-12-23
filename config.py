@@ -97,9 +97,13 @@ ANTHROPIC_API_KEY = _env("ANTHROPIC_API_KEY")
 CLAUDE_MODEL = _env("CLAUDE_MODEL", "claude-opus-5-5")
 CLAUDE_EFFORT = _env("CLAUDE_EFFORT", "low")     # chat: fast replies
 ANALYTICS_EFFORT = _env("ANALYTICS_EFFORT", "high")  # analysis / report questions: think it through
-# "fast" = Claude fast mode (same model, up to ~2.5x faster output, premium price);
-# "standard" to turn it off. Falls back to standard by itself when unavailable.
-CLAUDE_SPEED = (_env("CLAUDE_SPEED", "fast") or "fast").strip().lower()
+# "fast" = Claude fast mode (same model, up to ~2.5x faster output, DOUBLE price);
+# off by default since the owner's $250 / month budget (23-Dec-2026). Even when
+# on, it is used only while spend is within the month's pace (spend.py).
+CLAUDE_SPEED = (_env("CLAUDE_SPEED", "standard") or "standard").strip().lower()
+# Claude budget per calendar month (USD). Ahead of pace the bot thinks less; it
+# never stops answering on cost alone. 0 = no budget steering.
+MONTHLY_BUDGET_USD = float(_env("MONTHLY_BUDGET_USD", "250") or 0)
 
 # ── OpenAI (voice notes only: speech-to-text and the spoken reply) ────────
 OPENAI_API_KEY = _env("OPENAI_API_KEY")

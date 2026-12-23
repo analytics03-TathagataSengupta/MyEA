@@ -35,6 +35,7 @@ import mcp_client
 import store
 import tasks
 import whatsapp
+import spend
 import worker
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -171,6 +172,7 @@ def dashboard():
         problems=config.problems(),
         wa=_wa_status(),
         poller=worker.status(),
+        spend=spend.month(),
         mode=config.WA_INBOUND_MODE,
         mcp=mcp_client.connection(),
         mcp_expected=config.MCP_EXPECTED_EMAIL,

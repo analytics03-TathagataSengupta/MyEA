@@ -88,6 +88,8 @@ def _rewrite(key, name):
             model=config.CLAUDE_MODEL, max_tokens=2000, system=NOTES_PROMPT,
             output_config={"effort": "low"},
             messages=[{"role": "user", "content": msg}])
+        import spend
+        spend.record(resp, config.CLAUDE_MODEL)
         if getattr(resp, "stop_reason", "") == "refusal":
             return
         text = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text").strip()

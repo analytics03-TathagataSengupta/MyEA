@@ -19,6 +19,7 @@ stay_silent and the owner replies themselves.
 """
 
 import json
+import spend
 from concurrent.futures import ThreadPoolExecutor
 import logging
 import re
@@ -47,7 +48,7 @@ STEP_LIMIT_MSG = ("Sorry, that needed more lookups than I can do in one go. Plea
                   "time, e.g. \"status of ESTI-581\" or \"my pending checklist today\".")
 # No limit on tool rounds (owner, 09-Dec-2026). Only a runaway loop is stopped:
 # far past anything a real question needs, it must answer with what it has.
-MAX_STEPS = 200
+MAX_STEPS = 30          # a runaway loop is capped (owner budget, 23-Dec-2026: $250 / month)
 WRAP_UP_AT = MAX_STEPS - 3
 LANGS = ["en", "hi", "bn", "hinglish", "benglish"]
 
@@ -631,13 +632,16 @@ def _call(**kw):
     fastest") when available; if it is rate-limited or refused, the turn is
     retried at standard speed and fast mode rests for 10 minutes."""
     m = _anthropic().beta.messages
-    fast = config.CLAUDE_SPEED == "fast" and time.time() >= _fast_off_until[0]
+    fast = config.CLAUDE_SPEED == "fast" and time.time() >= _fast_off_until[0] and spend.fast_allowed()
 
     def run(args):
         if hasattr(m, "stream"):
             with m.stream(**args) as s:
-                return s.get_final_message()
-        return m.create(**args)
+                resp = s.get_final_message()
+        else:
+            resp = m.create(**args)
+        spend.record(resp, args.get("model"))
+        return resp
     if not fast:
         return run(kw)
     try:
@@ -880,12 +884,15 @@ def answer(scope, message_text, history, was_voice=False, invoked=False, phone=N
             ans.files = state["files"]
         return ans
 
-    effort = config.ANALYTICS_EFFORT if _ANALYTIC_RE.search(message_text or "") else config.CLAUDE_EFFORT
+    effort = spend.effort(config.ANALYTICS_EFFORT, analytic=True) if _ANALYTIC_RE.search(message_text or "") \
+        else spend.effort(config.CLAUDE_EFFORT)
     for step in range(MAX_STEPS):
         resp = _call(
             model=config.CLAUDE_MODEL,
             max_tokens=MAX_OUT_TOKENS,
-            system=_system(),
+            # Tools + system prompt (~40k tokens) cached for an hour and shared by
+            # every question; the 5-minute cache below covers one answer's steps.
+            system=[{"type": "text", "text": _system(), "cache_control": {"type": "ephemeral", "ttl": "1h"}}],
             tools=tools,
             messages=messages,
             output_config={"effort": effort},
@@ -939,7 +946,7 @@ def answer(scope, message_text, history, was_voice=False, invoked=False, phone=N
         messages.append({"role": "assistant", "content": resp.content})
         if any(c.name in _FULL_MCP or c.name.startswith(("insight_", "export_", "budget_", "vendor_", "project_"))
                for c in calls):
-            effort = config.ANALYTICS_EFFORT        # it turned into an analysis: think it through
+            effort = spend.effort(config.ANALYTICS_EFFORT, analytic=True)   # it turned into an analysis
         def one(c):
             try:
                 out = _run_tool(scope, c.name, c.input or {}, state)
