@@ -1,26 +1,26 @@
 """
-Who may see what: the EM Report's own rules (New Intrasite V2/APP.py,
-_quality_visible_scope + PC_DIRECTORS / PC_DIRECTOR_EAS), plus the owner's
-full-data list.
+Who may see what (owner, 24-Dec-2026):
 
-  FULL ACCESS  FULL_ACCESS_CODES (default: AR000623, AR000773, AR002251,
-               AR002252, AR000979, AR002219, AR001982, AR002183 Pamela Nath)
-               and ADMIN_PHONES: every employee, and every data source: the
-               free-form tools over alcove_mcp_server (all intrasite schemas
-               incl. logging and sales booking) and the HighRise ERP.
-  EVERYONE ELSE  themselves, plus
-     - as HOD: everyone whose HOD_ID is them (their team);
-     - as reporting doer: everyone whose Reporting_DOER_id is them (their doers);
-     - as a director (PC_DIRECTORS): every code they hold, and the doers of each;
-     - as an EA/PA (PC_DIRECTOR_EAS): their director(s), and the directors' doers.
-    One level, exactly like the EM Report. These people get the fixed,
-    scoped tools only: their tasks, EM score, FMS pending. Never logging or
-    sales booking, which only the free-form tools can reach.
+  FULL ACCESS  every director (PC_DIRECTORS) and EA (PC_DIRECTOR_EAS), plus
+               FULL_ACCESS_CODES (Tathagata Sengupta AR002251, Santanu
+               Bhattacharya AR000063, Swattik Chatterjee AR002252) and
+               ADMIN_PHONES: all data of everyone, personal fields included.
+  HOD          their own data, plus their team's (everyone whose HOD_ID is
+               them): tasks, EM score, FMS pending. No personal fields.
+  HR           (Department "HR Dept"): their own data (and team, as HOD), plus
+               every employee's record with personal fields (employee_record).
+  EVERYONE ELSE  their own data only. No personal fields.
 
 A phone number not found in Employee_Master is ignored (bot.py).
 """
 
+import re
+
 import config
+
+# HR staff (Employee_Master.Department, e.g. "HR Dept"): personal data of every
+# employee through employee_record; their own tasks otherwise (owner, 24-Dec-2026).
+HR_DEPT = re.compile(r"^\s*(HR\b|HUMAN\s+RESOURCE)", re.I)
 
 # Business-supplied mappings, copied from New Intrasite V2/APP.py
 # (PC_DIRECTORS ~line 30603, PC_DIRECTOR_EAS ~line 30620, 29 Oct 2026).
@@ -58,8 +58,12 @@ def director_codes(code):
     return out
 
 
+def full_access_codes():
+    return set(config.FULL_ACCESS_CODES) | set(PC_DIRECTORS) | set(PC_DIRECTOR_EAS)
+
+
 def is_full_access(codes, phone_digits=""):
-    return bool(set(codes) & config.FULL_ACCESS_CODES) or phone_digits in config.ADMIN_PHONES
+    return bool({c.upper() for c in codes} & full_access_codes()) or phone_digits in config.ADMIN_PHONES
 
 
 def role_label(scope):
@@ -67,11 +71,7 @@ def role_label(scope):
         return "full access (all employees, all data)"
     parts = []
     if scope.is_hod:
-        parts.append("HOD (team)")
-    if scope.is_rdoer:
-        parts.append("reporting doer (their doers)")
-    if scope.is_director:
-        parts.append("director")
-    if scope.is_ea:
-        parts.append("EA (director's team)")
-    return ", ".join(parts) or "own tasks only"
+        parts.append("HOD (own data and their team's, no personal fields)")
+    if getattr(scope, "is_hr", False):
+        parts.append("HR (every employee's personal record via employee_record)")
+    return ", ".join(parts) or "own data only (no personal fields)"

@@ -142,7 +142,7 @@ def identify(phone):
     if len(people) > 1 and len(names) > 1:
         return {"ambiguous": True, "candidates": sorted(people)}
     codes = sorted(people)
-    preferred = next((c for c in codes if c in config.FULL_ACCESS_CODES), None) \
+    preferred = next((c for c in codes if c in access.full_access_codes()), None) \
         or next((c for c in codes if c in access.PC_DIRECTORS or c in access.PC_DIRECTOR_EAS), None) \
         or codes[0]
     person = _person(people[preferred])
@@ -167,6 +167,7 @@ class Scope:
         self.all_access = all_access
         self.is_hod, self.is_rdoer = is_hod, is_rdoer
         self.is_director, self.is_ea = is_director, is_ea
+        self.is_hr = False              # HR Dept: personal data of every employee (employee_record)
         self.phone = ""                 # asker's digits (set by scope_for)
 
     def allows(self, code):
@@ -190,9 +191,8 @@ def _codes_where(where):
 
 
 def scope_for(person, phone):
-    """The EM Report's visible scope (APP.py _quality_visible_scope), one level:
-    self (+ own other codes) + HOD_ID = me + Reporting_DOER_id = me, and for a
-    director or EA every code of the director(s) and their doers."""
+    """Owner, 24-Dec-2026: full access for directors, EAs and the named few
+    (access.py); otherwise self (+ own other codes) + HOD_ID = me."""
     digits = re.sub(r"\D", "", phone or "")
     mine = {person["emp_code"], *person.get("aliases", [])}
     if access.is_full_access(mine, digits):
@@ -200,16 +200,11 @@ def scope_for(person, phone):
         s.phone = digits
         return s
     lst = _in_list(mine)
+    # Owner, 24-Dec-2026: an HOD sees their team; everyone else only themselves.
     hod_team = _codes_where(f"UPPER(TRIM(HOD_ID)) {_COLL} IN ({lst})") - mine
-    doers = _codes_where(f"UPPER(TRIM(Reporting_DOER_id)) {_COLL} IN ({lst})") - mine
-    dirs = set()
-    for c in mine:
-        dirs |= access.director_codes(c)
-    dir_team = _codes_where(f"UPPER(TRIM(Reporting_DOER_id)) {_COLL} IN ({_in_list(dirs)})") if dirs else set()
-    is_director = bool(mine & set(access.PC_DIRECTORS))
-    is_ea = bool(mine & set(access.PC_DIRECTOR_EAS))
-    s = Scope(person, mine | hod_team | doers | dirs | dir_team, all_access=False,
-                 is_hod=bool(hod_team), is_rdoer=bool(doers), is_director=is_director, is_ea=is_ea)
+    s = Scope(person, mine | hod_team, all_access=False, is_hod=bool(hod_team))
+    # Owner, 24-Dec-2026: "HR will have all employees personal data access".
+    s.is_hr = bool(access.HR_DEPT.search(person.get("department") or ""))
     s.phone = digits
     return s
 
@@ -227,9 +222,7 @@ def team(scope):
     for r in rows:
         code = r["Emp_Code"].strip().upper()
         why = ("you" if code in mine else
-               "your team (HOD)" if (r.get("HOD_ID") or "").strip().upper() in mine else
-               "your doer" if (r.get("Reporting_DOER_id") or "").strip().upper() in mine else
-               "director's team")
+               "your team (HOD)")
         out.append({"emp_code": code, "name": (r.get("name") or "").strip(),
                     "designation": r.get("Designation"), "department": r.get("Department"), "why": why})
     return out
@@ -782,3 +775,26 @@ def get_em_score(scope, who="me", weeks=1):
             "notes": ["WND % = -(pending ÷ total); WND on-time % = -(delayed ÷ done); 0 is best.",
                       "Counted from Checklist, Delegation and Support Tickets only. The official EM "
                       "Report also adds FMS steps, MOM, PMS and Group D, so its figure can differ."]}
+
+
+# ── employee record (full access and HR only) ─────────────────────────────
+_REC_SAFE = re.compile(r"[^A-Za-z .]")
+
+
+def employee_record(who):
+    """Every Employee_Master field of one or more employees (personal ones
+    included); login secrets are blanked by the caller. Up to 5 matches."""
+    q = (who or "").strip()
+    up = q.upper()
+    if _CODE_RE.match(up):
+        where = f"Emp_Code = '{_code(up)}'"
+    else:
+        words = [w for w in _REC_SAFE.sub(" ", q).split() if w]
+        if not words or sum(len(w) for w in words) < 3:
+            raise ScopeError("Give an employee code or at least three letters of a name.")
+        like = "%" + "%".join(words) + "%"
+        where = f"(Person_Accountable LIKE '{like}' OR Employee_Name LIKE '{like}')"
+    rows = _q(f"SELECT * FROM alcovedb_2024.Employee_Master WHERE {where} ORDER BY Person_Accountable", limit=5)
+    if not rows:
+        raise ScopeError(f"No employee matches '{who}'.")
+    return [{k: v for k, v in r.items() if v not in (None, "")} for r in rows]

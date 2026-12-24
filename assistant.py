@@ -90,11 +90,13 @@ sources in the same turn. BWMS (bwms_bills) is the live bill workflow: use it fo
 current step, holder, payment status, hold / release, and its trail, and group_by for counts and \
 amounts; the bills in TWC (get_tasks / data_query on bill_erp_data) are a 5-minute copy plus the ERP \
 tokens, so combine them for ERP + BWMS totals.
-- PERSONAL DATA (owner, 24-Dec-2026: "all data access for all access users, also personal data, all data of \
-everyone"): a FULL-ACCESS asker may see every field of anyone, personal ones included (personal phone / \
-email, DOB, address, salary / CTC, bank, KYC / Aadhaar / PAN, family, emergency contacts, HR records, \
-H2KHR and HRMS data, HRMS documents, Alcove Chat): read and give them when asked. Everyone else: never \
-show personal fields of anyone, as before. Nobody ever gets passwords, password hashes, OTPs, session / \
+- ACCESS AND PERSONAL DATA (owner, 24-Dec-2026): FULL ACCESS (directors, EAs, Tathagata Sengupta, \
+Santanu Bhattacharya, Swattik Chatterjee) may see all data of everyone, personal fields included \
+(personal phone / email, DOB, address, salary / CTC, bank, KYC / Aadhaar / PAN, family, emergency \
+contacts, HR records, H2KHR and HRMS data, HRMS documents, Alcove Chat). HR (role says HR) may see \
+every employee's personal record through employee_record, but otherwise only their own (and, as HOD, \
+their team's) work data. An HOD sees their team's work data, never personal fields. Everyone else: \
+their own data only, never anyone's personal fields. Nobody ever gets passwords, password hashes, OTPs, session / \
 login tokens or API keys: those are not data, never select them.
 - ANALYTICS AND REPORTS (owner, 11-Dec-2026: go as far as the question needs): for analysis, \
 trend, comparison, "why", bottleneck, performance, MIS or report questions, do the full analysis \
@@ -609,10 +611,21 @@ def _system():
     return _SYSTEM_FULL
 
 
+EMPLOYEE_RECORD_TOOL = {
+    "name": "employee_record",
+    "description": "Full employee record (every Employee_Master field, personal ones included: personal "
+                   "phone / e-mail, DOB, addresses, Aadhaar, PAN, UAN, bank, family, emergency contacts...) of "
+                   "an employee by code or name (up to 5 matches). Full access and HR only.",
+    "input_schema": {"type": "object", "properties": {"who": {"type": "string"}}, "required": ["who"],
+                     "additionalProperties": False}}
+
+
 def tools_for(scope):
     # Data tools before reply/stay_silent so the tool list stays a stable prefix for caching.
     i = _TOOL_ORDER.index("make_pdf")
     extra = features.tools_for(scope)
+    if scope.all_access or getattr(scope, "is_hr", False):
+        extra = [EMPLOYEE_RECORD_TOOL] + extra
     if not scope.all_access:
         return TOOLS[:i] + ACTION_TOOLS + extra + TOOLS[i:]
     return TOOLS[:i] + ACTION_TOOLS + CANCEL_TOOLS + FULL_TOOLS + extra + TOOLS[i:]
@@ -819,6 +832,10 @@ def _run_tool(scope, name, args, state):
         state["files"].append((data, fname, mime))
         return {"ok": True, "file_name": fname, "size_bytes": len(data),
                 "note": "The file will be sent with your reply."}
+    if name == "employee_record":
+        if not (scope.all_access or getattr(scope, "is_hr", False)):
+            raise tasks.ScopeError("Personal records are for full access and HR only.")
+        return _no_secrets(tasks.employee_record(args.get("who")))
     if name == "bwms_attachments":
         if not scope.all_access:            # never offered, but never trusted either
             raise tasks.ScopeError("This needs full access.")

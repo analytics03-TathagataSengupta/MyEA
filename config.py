@@ -113,12 +113,14 @@ OPENAI_TTS_VOICE = _env("OPENAI_TTS_VOICE", "alloy")
 VOICE_REPLY = _flag("VOICE_REPLY", "1")          # answer a voice note with a voice note too
 
 # ── Who the bot answers ───────────────────────────────────────────────────
-# Full access: every employee and every data source (incl. HighRise, logging,
-# sales booking). Owner's list, 03-Dec-2026; AR002183 is Pamela Nath (EA to
-# Yashaswi Shroff). Everyone else follows the EM Report's scope (access.py).
+# Full access: every employee and every data source, personal fields included.
+# Owner, 24-Dec-2026: "Only Directors, EA, Tathagata Sengupta, Santanu
+# Bhattacharya, Swattik Chatterjee access to all data". Directors and EAs come
+# from access.py (PC_DIRECTORS / PC_DIRECTOR_EAS); this list names the rest:
+# AR002251 Tathagata Sengupta, AR000063 Santanu Bhattacharya, AR002252 Swattik
+# Chatterjee. Everyone else: own data; an HOD also their team (access.py).
 FULL_ACCESS_CODES = {c.strip().upper() for c in _env(
-    "FULL_ACCESS_CODES",
-    "AR000623,AR000773,AR002251,AR002252,AR000979,AR002219,AR001982,AR002183").split(",") if c.strip()}
+    "FULL_ACCESS_CODES", "AR002251,AR000063,AR002252").split(",") if c.strip()}
 # Phones (country code, digits only, comma-separated) with full access too.
 ADMIN_PHONES = {p.strip().lstrip("+") for p in _env("ADMIN_PHONES").split(",") if p.strip()}
 # The bot's owner(s): may pause the bot / switch jobs off from WhatsApp and get
