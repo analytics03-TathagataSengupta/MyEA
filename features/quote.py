@@ -824,14 +824,14 @@ _PARKING_PROPS = {k: {"type": "integer", "minimum": 0, "maximum": CSP_MAX_PARKIN
                       "description": f"{CSP_PARKING_LABELS[k]} count (0-3)"} for k in CSP_PARKING_ORDER}
 
 TOOLS = [
-    {"name": "quote_units", "who": can_cost_sheet,
+    {"name": "quote_units", "who": lambda s: bool(s.all_access or can_cost_sheet(s)),
      "description": "Sangam towers (with category) or, for one tower, the units a cost sheet can be "
                     "quoted for (unsold, not on hold), as the portal's /quote form offers them. Use "
                     "before quote_cost_sheet when the asker is unsure of the unit.",
      "input_schema": {"type": "object", "properties": {
          "tower": {"type": "string", "description": "Tower number, e.g. 5 or T5. Omit for the tower list."}},
          "additionalProperties": False}},
-    {"name": "quote_cost_sheet", "who": can_cost_sheet,
+    {"name": "quote_cost_sheet", "who": lambda s: bool(s.all_access or can_cost_sheet(s)),
      "description": "Cost sheet / Investment Sheet for one Sangam unit with the chosen parking: base "
                     "price, garden, floor rise, PLC, parking, total consideration, token / booking / "
                     "agreement amounts and total demand, same figures as the portal's /cost_sheet. "
@@ -876,7 +876,7 @@ def _view(sheet):
 
 
 def run(scope, phone, name, args, state):
-    if not can_cost_sheet(scope):          # the tool's own rule, re-checked
+    if not (can_cost_sheet(scope) or (scope.all_access and not name.startswith("prepare_"))):
         raise tasks.ScopeError("The cost sheet is open only to the Sales Booking team.")
     if name == "quote_units":
         if not args.get("tower"):

@@ -199,11 +199,11 @@ def _my_codes(scope):
 
 
 def can_reports(scope):
-    return bool(_my_codes(scope) & SB_REPORTS_ALLOWED)
+    return bool(scope.all_access or _my_codes(scope) & SB_REPORTS_ALLOWED)
 
 
 def can_inventory(scope):
-    return bool(_my_codes(scope) & SB_VIEW_ALLOWED)
+    return bool(scope.all_access or _my_codes(scope) & SB_VIEW_ALLOWED)
 
 
 def can_menu(scope):

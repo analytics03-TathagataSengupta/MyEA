@@ -49,8 +49,10 @@ class QuoteTests(unittest.TestCase):
     def test_access(self):
         names = lambda s: {t["name"] for t in features.tools_for(s)}
         self.assertFalse({"quote_units", "quote_cost_sheet", "prepare_quote_log"} & names(scope(OTHER)))
-        # full access in the bot is not the portal's list: still hidden
-        self.assertNotIn("quote_cost_sheet", names(scope("AR002219", all_access=True)))
+        # full access reads (owner, 24-Dec-2026); logging a quote stays with the portal's list
+        n = names(scope("AR002219", all_access=True))
+        self.assertIn("quote_cost_sheet", n)
+        self.assertNotIn("prepare_quote_log", n)
         self.assertTrue({"quote_units", "quote_cost_sheet", "prepare_quote_log"} <= names(scope(SALES)))
         with patch_all(db()):
             with self.assertRaises(quote.tasks.ScopeError):

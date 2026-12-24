@@ -1040,7 +1040,7 @@ def morning_run(now):
 
 # ── plug-in contract ────────────────────────────────────────────────────────
 TOOLS = [
-    {"name": "pc_desk_list", "who": _is_desk,
+    {"name": "pc_desk_list", "who": lambda s: bool(s.all_access or _is_desk(s)),
      "description": "The asker's Master PC desk (PC follow-up desk only): overdue tasks of every doer whose "
                     "follow-up is due today, by source (FMS, Support Ticket, Checklist, ERP Bill, Gate In/Out, "
                     "RFI, MOM), most overdue first, with refs. Filter by source or doer.",
@@ -1063,6 +1063,8 @@ TOOLS = [
 
 
 def run(scope, phone, name, args, state):
+    if name == "pc_desk_list" and scope.all_access:
+        return desk_list(args.get("source", ""), args.get("doer", ""), args.get("limit") or 25)
     if not _is_desk(scope):
         raise tasks.ScopeError("Only the PC (follow-up desk) has the Master PC desk.")
     if name == "pc_desk_list":

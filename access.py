@@ -62,8 +62,14 @@ def director_codes(code):
     return out
 
 
+# Always full access, whatever FULL_ACCESS_CODES says in the deployed env
+# (owner, 24-Dec-2026: Tathagata Sengupta, Santanu Bhattacharya, Swattik Chatterjee).
+NAMED_FULL = {"AR002251", "AR000063", "AR002252"}
+
+
 def full_access_codes():
-    return set(config.FULL_ACCESS_CODES) | set(PC_DIRECTORS) | set(PC_DIRECTOR_EAS)
+    """Directors, their EAs, the named few and FULL_ACCESS_CODES."""
+    return NAMED_FULL | set(config.FULL_ACCESS_CODES) | set(PC_DIRECTORS) | set(PC_DIRECTOR_EAS)
 
 
 def is_pc(codes):

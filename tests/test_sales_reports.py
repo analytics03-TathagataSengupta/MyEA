@@ -27,9 +27,9 @@ class AccessTest(unittest.TestCase):
         self.assertNotIn("sales_report", n)
         self.assertNotIn("sales_inventory", n)
 
-    def test_full_access_bot_user_not_on_portal_list_sees_nothing(self):
-        n = names(scope("AR002251", all_access=True))
-        self.assertNotIn("sales_report", n)
+    def test_full_access_bot_user_reads_reports(self):
+        n = names(scope("AR002251", all_access=True))     # owner, 24-Dec-2026
+        self.assertTrue({"sales_report", "sales_inventory"} <= n)
 
     def test_lists(self):
         self.assertTrue({"sales_report", "sales_inventory"} <= names(scope(MENU)))

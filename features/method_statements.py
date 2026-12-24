@@ -42,7 +42,7 @@ PROMPT = "- Method Statements: method_statement_search (by words, project, locat
 
 
 def _allowed(scope):
-    return bool({scope.me["emp_code"], *scope.me.get("aliases", [])} & ALLOWED)
+    return bool(scope.all_access or {scope.me["emp_code"], *scope.me.get("aliases", [])} & ALLOWED)
 
 
 def _clean(s):

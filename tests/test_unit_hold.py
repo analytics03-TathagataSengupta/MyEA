@@ -20,8 +20,9 @@ class Access(unittest.TestCase):
     def test_ordinary_employee_gets_no_hold_tools(self):
         self.assertFalse({n for n in names(scope(NOBODY)) if "unit_hold" in n})
 
-    def test_full_access_bot_user_outside_portal_list_gets_none(self):
-        self.assertFalse({n for n in names(scope("AR000979", all_access=True)) if "unit_hold" in n})
+    def test_full_access_reads_but_does_not_change(self):
+        self.assertEqual({n for n in names(scope("AR000979", all_access=True)) if "unit_hold" in n},
+                         {"unit_hold_list"})               # owner, 24-Dec-2026
 
     def test_viewer_lists_only(self):
         self.assertEqual({n for n in names(scope(VIEWER)) if "unit_hold" in n}, {"unit_hold_list"})

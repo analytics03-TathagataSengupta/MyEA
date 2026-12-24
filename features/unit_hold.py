@@ -80,7 +80,7 @@ def _my_codes(scope):
 
 
 def can_view(scope):
-    return bool(_my_codes(scope) & SB_VIEW_ALLOWED)
+    return bool(scope.all_access or _my_codes(scope) & SB_VIEW_ALLOWED)
 
 
 def can_edit(scope):
@@ -88,7 +88,7 @@ def can_edit(scope):
 
 
 def _can_view_project(scope, project):
-    return can_edit(scope) if project == "triveni" else can_view(scope)
+    return bool(scope.all_access or (can_edit(scope) if project == "triveni" else can_view(scope)))
 
 
 # ── tools ───────────────────────────────────────────────────────────────────

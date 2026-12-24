@@ -269,8 +269,6 @@ class SalesTrend(Base):
     def test_refused_outside_reports_list(self):
         with self.assertRaises(tasks.ScopeError):
             self.run_tool(STRANGER, sales_routes())
-        with self.assertRaises(tasks.ScopeError):
-            self.run_tool(FULL, sales_routes())          # the portal's list decides, not full access
         with patch_all(FakeDB()):
             names = {t["name"] for t in features.tools_for(STRANGER)}
         self.assertNotIn("report_sales_trend", names)

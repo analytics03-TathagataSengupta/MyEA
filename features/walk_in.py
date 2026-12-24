@@ -152,7 +152,7 @@ def _is_superuser(codes):
 
 _STR = {"type": "string"}
 TOOLS = [
-    {"name": "walk_in_list", "who": _in_flows,
+    {"name": "walk_in_list", "who": lambda s: bool(s.all_access or _in_flows(s)),
      "description": "The asker's walk-ins (Direct Client Walk-In FMS, with the visitor's name, contact, "
                     "project, tower, reference, handled by) and planned site visits (Planned Client Site "
                     "Visit FMS), as the portal shows them to this person. Use for 'my walk-ins today', "
@@ -213,8 +213,8 @@ def _s(v):
     return v.strftime("%Y-%m-%d %H:%M") if isinstance(v, datetime) else str(v).strip()
 
 
-def _walk_ins(codes, day):
-    vis = "1=1" if _view_all(codes, WALK_IN_KEY) else _involved(
+def _walk_ins(codes, day, see_all=False):
+    vis = "1=1" if see_all or _view_all(codes, WALK_IN_KEY) else _involved(
         codes, "actual_emp_code", "emp_code", "created_emp_code")
     when = (f"t.status NOT IN ({_DONE_SQL})" if day is None
             else f"DATE(vr.`timestamp`) = '{day.isoformat()}'")
@@ -245,8 +245,8 @@ def _walk_ins(codes, day):
     return out, len(rows) > MAX_ROWS
 
 
-def _planned(codes, day):
-    vis = "1=1" if _view_all(codes, PLANNED_KEY) else _involved(
+def _planned(codes, day, see_all=False):
+    vis = "1=1" if see_all or _view_all(codes, PLANNED_KEY) else _involved(
         codes, "actual_emp_id", "emp_id", "created_emp_id")
     when = (f"t.status NOT IN ({_DONE_SQL})" if day is None else f"t.visit_date = '{day.isoformat()}'")
     rows = tasks._q(
@@ -274,12 +274,12 @@ def walk_in_list(scope, kind="both", when="today"):
     day = _day_or(when)
     out = {"period": "open steps" if day is None else day.isoformat()}
     if kind in ("both", "walk_in"):
-        rows, more = _walk_ins(codes, day)
+        rows, more = _walk_ins(codes, day, scope.all_access)
         out["walk_ins"] = rows
         if more:
             out["walk_ins_note"] = f"First {MAX_ROWS} only; the portal dashboard has the rest."
     if kind in ("both", "planned"):
-        rows, more = _planned(codes, day)
+        rows, more = _planned(codes, day, scope.all_access)
         out["planned_site_visits"] = rows
         if more:
             out["planned_note"] = f"First {MAX_ROWS} only; the portal dashboard has the rest."

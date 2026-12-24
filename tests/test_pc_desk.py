@@ -60,7 +60,8 @@ class Access(Base):
         self.assertIn("pc_desk_list", names)
         self.assertIn("prepare_pc_followup", names)
         names = {t["name"] for t in features.tools_for(scope("AR000143", all_access=True, is_hod=True))}
-        self.assertNotIn("pc_desk_list", names)
+        self.assertIn("pc_desk_list", names)              # full access reads all (owner, 24-Dec-2026)
+        self.assertNotIn("prepare_pc_followup", names)    # the follow-up stays with the desk
 
     def test_run_refuses_non_desk(self):
         with self.assertRaises(tasks.ScopeError):

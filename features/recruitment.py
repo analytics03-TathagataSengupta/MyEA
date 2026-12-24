@@ -60,13 +60,13 @@ TOOLS = [
                     "experience, number of openings. Optional search text (title / department / location).",
      "input_schema": {"type": "object", "properties": {"q": {"type": "string"}},
                       "additionalProperties": False}},
-    {"name": "recruitment_jobs", "who": is_hr_admin,
+    {"name": "recruitment_jobs", "who": lambda s: bool(s.all_access or is_hr_admin(s)),
      "description": "HR recruitment team: all job postings (Open / Draft / Closed) with applicant, new and "
                     "hired counts. Use for the job id before recruitment_applications.",
      "input_schema": {"type": "object", "properties": {
          "status": {"type": "string", "enum": ["Open", "Draft", "Closed"]}, "q": {"type": "string"}},
          "additionalProperties": False}},
-    {"name": "recruitment_applications", "who": is_hr_admin,
+    {"name": "recruitment_applications", "who": lambda s: bool(s.all_access or is_hr_admin(s)),
      "description": "HR recruitment team: the applications for one job: candidate name, stage, applied date, "
                     "experience, interview status / score / integrity band and verdict, HOD decision. "
                     "No contact details. Optional stage filter.",
@@ -192,7 +192,7 @@ def _app_row(application_id):
 def run(scope, phone, name, args, state):
     if name == "recruitment_openings":
         return openings(args.get("q", ""))
-    if not is_hr_admin(scope):                       # hradmin_required, APP.py:63896
+    if not (is_hr_admin(scope) or (scope.all_access and name in ("recruitment_jobs", "recruitment_applications"))):
         raise tasks.ScopeError("That is limited to the HR recruitment team.")
     if name == "recruitment_jobs":
         return jobs(args.get("status", ""), args.get("q", ""))

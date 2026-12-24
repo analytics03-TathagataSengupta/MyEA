@@ -20,9 +20,10 @@ class RecruitmentTest(unittest.TestCase):
         names = {t["name"] for t in features.tools_for(OTHER)}
         self.assertIn("recruitment_openings", names)
         self.assertFalse(names & ADMIN_TOOLS)
-        # full access is NOT the HR portal list (APP.py:63854)
+        # full access reads jobs / applications (owner, 24-Dec-2026); HR decisions stay with HR
         names = {t["name"] for t in features.tools_for(scope("AR002251", all_access=True))}
-        self.assertFalse(names & ADMIN_TOOLS)
+        self.assertTrue({"recruitment_jobs", "recruitment_applications"} <= names)
+        self.assertFalse(names & {"recruitment_prepare_status", "recruitment_prepare_verdict"})
         with patch_all(FakeDB()):
             with self.assertRaises(tasks.ScopeError):
                 m.run(OTHER, PHONE, "recruitment_applications", {"job": "1"}, new_state())

@@ -249,7 +249,7 @@ def _list(scope, box):
         out["sent_by_me"] = tasks._q(base + f"sender_code IN ({tasks._in_list(mine)}) ORDER BY created_at DESC",
                                      limit=lim)
     if box == "all_open":
-        if not _is_admin(mine):
+        if not (_is_admin(mine) or scope.all_access):
             raise tasks.ScopeError("Only Sign Desk administrators see every request.")
         out["all_open"] = tasks._q(base + "status IN ('ea','director') ORDER BY created_at", limit=100)
     if box == "signed_by_me":
@@ -258,7 +258,7 @@ def _list(scope, box):
             "ORDER BY director_at DESC", limit=30)
     rows = [r for v in out.values() for r in v]
     names = _names(rows)
-    res = {k: [_view(r, names) for r in v if _can_see(mine, r)] for k, v in out.items()}
+    res = {k: [_view(r, names) for r in v if scope.all_access or _can_see(mine, r)] for k, v in out.items()}
     res["portal"] = _link()
     if box == "waiting":
         res["note"] = ("'sent_by_me' shows the latest 15; ask for box=sent for more. "
@@ -269,7 +269,7 @@ def _list(scope, box):
 def _get(scope, args, state):
     r = _load(args.get("ref"))
     mine = _mine(scope)
-    if not r or not _can_see(mine, r):
+    if not r or not (scope.all_access or _can_see(mine, r)):
         raise tasks.ScopeError("Request not found (or it is not yours to see).")   # api_requests / 404
     names = _names([r])
     out = _view(r, names)
