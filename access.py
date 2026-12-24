@@ -67,9 +67,35 @@ def director_codes(code):
 NAMED_FULL = {"AR002251", "AR000063", "AR002252"}
 
 
+# Any active employee whose Designation names a Director, Executive Assistant or
+# Personal Assistant is full access too (owner, 24-Dec-2026: "All Director and EA
+# should be full access doers"), so a new director or EA needs no code change.
+_DESIG = {"at": 0.0, "codes": set()}
+_DESIG_SQL = ("SELECT UPPER(TRIM(Emp_Code)) AS c FROM alcovedb_2024.Employee_Master "
+              "WHERE UPPER(TRIM(COALESCE(STATUS,''))) <> 'INACTIVE' AND (Designation LIKE '%Director%' "
+              "OR Designation LIKE '%Executive Assistant%' OR Designation LIKE '%Personal Assistant%')")
+
+
+def designated_codes():
+    """Active Directors / EAs / PAs by Designation; 10-minute cache. On a lookup
+    failure the last good list is kept (the fixed lists still apply)."""
+    import time
+    if time.time() - _DESIG["at"] < 600:
+        return _DESIG["codes"]
+    try:
+        import tasks
+        rows = tasks._q(_DESIG_SQL, limit=500)
+        _DESIG["codes"] = {str(r.get("c") or "") for r in rows if r.get("c")}
+        _DESIG["at"] = time.time()
+    except Exception:  # noqa: BLE001
+        _DESIG["at"] = time.time() - 540          # retry in a minute
+    return _DESIG["codes"]
+
+
 def full_access_codes():
     """Directors, their EAs, the named few and FULL_ACCESS_CODES."""
-    return NAMED_FULL | set(config.FULL_ACCESS_CODES) | set(PC_DIRECTORS) | set(PC_DIRECTOR_EAS)
+    return (NAMED_FULL | set(config.FULL_ACCESS_CODES) | set(PC_DIRECTORS) | set(PC_DIRECTOR_EAS)
+            | designated_codes())
 
 
 def is_pc(codes):
