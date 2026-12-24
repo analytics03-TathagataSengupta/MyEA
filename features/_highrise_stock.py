@@ -129,7 +129,7 @@ def like(text):
 def scrub(row, full_access):
     out = {}
     for k, v in row.items():
-        if _PRIVATE.search(k):
+        if _PRIVATE.search(k) and not full_access:      # full access sees everything (owner, 24-Dec-2026)
             continue
         if _PRICE.search(k) and not full_access:
             continue

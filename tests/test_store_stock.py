@@ -140,10 +140,11 @@ class HighRiseStockTests(Base):
                          new_state())
         self.assertEqual(out["highrise"]["items"][0]["open_pos"][0]["rate"], 365.5)
 
-    def test_scrub_never_returns_contact_or_bank(self):
+    def test_scrub_contact_and_bank_only_for_full_access(self):
+        # owner, 24-Dec-2026: full access sees all data, personal and bank included
         row = {"po_no": "1", "VendorMobile": "9", "BankAccountNo": "x", "Rate": 5, "qty": 1}
         self.assertEqual(hr.scrub(row, False), {"po_no": "1", "qty": 1})
-        self.assertEqual(hr.scrub(row, True), {"po_no": "1", "Rate": 5, "qty": 1})
+        self.assertEqual(hr.scrub(row, True), row)
 
     def test_user_text_is_a_literal_only(self):
         with patch_all(_deny_erp()):

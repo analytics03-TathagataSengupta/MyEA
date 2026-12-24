@@ -45,7 +45,9 @@ PROMPT = ("- Who am I / my employee id ('Ami ke?', 'mera code kya hai'): team_wh
           "to a person: team_reportees (depth 1 = direct; 'under me / everyone below' = 2 or 3). A "
           "colleague's phone number or e-mail ('Atriz Roy number ki?'): team_directory, which gives the "
           "OFFICIAL mobile and e-mail only; if it has none, say there is no official number on record "
-          "(never give a personal number).")
+          "(never give a personal number) - except to a FULL-ACCESS asker, who may have anyone's personal "
+          "number, e-mail and other personal fields: read them with data_query on "
+          "alcovedb_2024.employee_master (Contact_number, Whatsapp, Email_ID_Personal, ...).")
 
 TOOLS = [
     {"name": "team_whoami",
@@ -63,7 +65,7 @@ TOOLS = [
          "additionalProperties": False}},
     {"name": "team_directory",
      "description": "Work contact of a colleague by name or code: designation, department, company, "
-                    "location, HOD, OFFICIAL mobile and OFFICIAL e-mail (never personal ones).",
+                    "location, HOD, OFFICIAL mobile and OFFICIAL e-mail (personal ones: full access only, via data_query).",
      "input_schema": {"type": "object", "properties": {"name": {"type": "string"}},
                       "required": ["name"], "additionalProperties": False}},
 ]

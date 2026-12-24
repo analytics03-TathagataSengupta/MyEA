@@ -156,8 +156,9 @@ LOOP_WINDOW_MIN = int(_env("LOOP_WINDOW_MIN", "10") or 10)
 IGNORE_PHONES = {p.strip().lstrip("+") for p in _env("IGNORE_PHONES").split(",") if p.strip()}
 
 # ── Portal attachments (attachments.py): read-only S3 access per portal ────
-# HRMS and Alcove Chat are deliberately not in the default list (KYC / pay
-# documents and private chats); add them only on purpose.
+# HRMS and Alcove Chat are not in the default list (KYC / pay documents and
+# private chats); the owner turned them on for full access on 24-Dec-2026 in
+# .env (ATTACH_PORTALS). Others only ever get files of their own tasks.
 ATTACH_PORTALS = [p.strip().lower() for p in _env(
     "ATTACH_PORTALS", "intrasite,milaap,construction_erp,document_control,exec").split(",") if p.strip()]
 PORTALS = {}

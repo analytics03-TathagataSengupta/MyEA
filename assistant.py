@@ -89,8 +89,13 @@ project, aggregate in SQL (GROUP BY, SUM, TOP n), and issue independent queries 
 sources in the same turn. BWMS (bwms_bills) is the live bill workflow: use it for a bill's \
 current step, holder, payment status, hold / release, and its trail, and group_by for counts and \
 amounts; the bills in TWC (get_tasks / data_query on bill_erp_data) are a 5-minute copy plus the ERP \
-tokens, so combine them for ERP + BWMS totals. Never show personal fields (DOB, personal phone / email, address, \
-salary, bank, KYC, family) from either source, HR databases (H2KHR) included.
+tokens, so combine them for ERP + BWMS totals.
+- PERSONAL DATA (owner, 24-Dec-2026: "all data access for all access users, also personal data, all data of \
+everyone"): a FULL-ACCESS asker may see every field of anyone, personal ones included (personal phone / \
+email, DOB, address, salary / CTC, bank, KYC / Aadhaar / PAN, family, emergency contacts, HR records, \
+H2KHR and HRMS data, HRMS documents, Alcove Chat): read and give them when asked. Everyone else: never \
+show personal fields of anyone, as before. Nobody ever gets passwords, password hashes, OTPs, session / \
+login tokens or API keys: those are not data, never select them.
 - ANALYTICS AND REPORTS (owner, 11-Dec-2026: go as far as the question needs): for analysis, \
 trend, comparison, "why", bottleneck, performance, MIS or report questions, do the full analysis \
 rather than a quick count. Run as many queries as it takes: aggregate in SQL (GROUP BY, COUNT, SUM, \
@@ -273,7 +278,7 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "path": {"type": "string"},
-                "portal": {"type": "string", "description": "Default intrasite. Others: milaap, construction_erp, document_control, exec (full access)."},
+                "portal": {"type": "string", "description": "Default intrasite. Others (full access): milaap, construction_erp, document_control, exec, bwms, hrms (HR documents: KYC, letters, payslips), alcove_chat (chat files)."},
             },
             "required": ["path"],
             "additionalProperties": False,
@@ -316,7 +321,7 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "path": {"type": "string"},
-                "portal": {"type": "string", "description": "Default intrasite. Others: milaap, construction_erp, document_control, exec (full access)."},
+                "portal": {"type": "string", "description": "Default intrasite. Others (full access): milaap, construction_erp, document_control, exec, bwms, hrms (HR documents: KYC, letters, payslips), alcove_chat (chat files)."},
             },
             "required": ["path"],
             "additionalProperties": False,
@@ -716,6 +721,30 @@ _ACTIONS = {
 }
 
 
+# Login secrets are never data, whoever asks: columns with these names are
+# blanked in every query result (personal data itself is open to full access).
+_SECRET_COL = re.compile(r"pass(word|wd|_?hash)?$|^pwd|password|(^|_)otp(_|$)|secret|api_?key|salt|session_?id|"
+                         r"auth_?code|reset_?code|pin_?hash|(access|refresh|auth|session|reset|api|csrf|"
+                         r"remember|jwt|bearer|login|device|fcm|push)_?token", re.I)
+_RANDOM = re.compile(r"^[A-Za-z0-9_\-.=+/]{24,}$")      # a bare "token" column holding a credential
+
+
+def _is_secret(k, v):
+    if not isinstance(k, str) or v in (None, ""):
+        return False
+    if _SECRET_COL.search(k):
+        return True
+    return k.lower() == "token" and isinstance(v, str) and bool(_RANDOM.match(v)) and not v.upper().startswith("BWMS")
+
+
+def _no_secrets(out):
+    if isinstance(out, list):
+        return [_no_secrets(x) for x in out]
+    if isinstance(out, dict):
+        return {k: ("[hidden]" if _is_secret(k, v) else _no_secrets(v)) for k, v in out.items()}
+    return out
+
+
 def _run_tool(scope, name, args, state):
     handled, out = features.run_tool(scope, state.get("phone"), name, args, state)
     if handled:
@@ -806,15 +835,15 @@ def _run_tool(scope, name, args, state):
             a["limit"] = min(int(a.get("limit") or 200), 2000)
             a["format"] = "json"
         if name.startswith("highrise_"):
-            return highrise_direct.call(_FULL_MCP[name], a)
+            return _no_secrets(highrise_direct.call(_FULL_MCP[name], a))
         try:
-            return mcp_client.call_tool(_FULL_MCP[name], a)
+            return _no_secrets(mcp_client.call_tool(_FULL_MCP[name], a))
         except mcp_client.NotConnected:
             # MCP down or its token refused: the same read-only question over
             # direct MySQL when the bot has it (db_direct: READ ONLY session).
             if not db_direct.configured():
                 raise
-            return _direct_data(name, a)
+            return _no_secrets(_direct_data(name, a))
     if name == "get_fms_pending":
         return tasks.get_fms_pending(scope, who=args.get("who") or "me")
     if name == "get_em_score":
