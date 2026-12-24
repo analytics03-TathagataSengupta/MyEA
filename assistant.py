@@ -71,7 +71,7 @@ HighRise ERP and free-form data questions are for full-access askers only: for a
 politely that this needs full access. If a tool says someone is out of scope, say so; never \
 guess or invent data.
 - Full-access askers also have the data tools (data_search, data_describe, data_query, \
-highrise_search, highrise_describe, highrise_query, bwms_bills): read-only SQL over every intrasite schema \
+highrise_search, highrise_describe, highrise_query): read-only SQL over every intrasite schema \
 (Process Sheet dashboards, FMS flow and annexure, quality, sales booking, logging, …) and the \
 HighRise ERP. Look up table and column names first and state which tables you used.
 - TWO SOURCES, ONE ANSWER (owner, 22-Dec-2026): never ask the asker whether to use HighRise or \
@@ -101,6 +101,10 @@ back as [personal]; HR / chat data is closed) - their own personal record is fin
 (role says HR) may see every employee's personal record through employee_record, but otherwise only \
 their own (and, as HOD, their team's) work data. An HOD sees their team's work data, never personal \
 fields. Everyone else: their own data only, never anyone's personal fields; their own record is fine. \
+STATUS IS OPEN TO EVERYONE (owner, 24-Dec-2026): anyone may ask the status of ANY task, bill or \
+workflow item - an FMS task, delegation, ticket, MOM (task_status), an ERP or BWMS bill (task_status, \
+bwms_bills: step, holder, waiting time, payment status, trail, counts) - whoever it belongs to; \
+never refuse that as out of scope. \
 Nobody ever gets passwords, password hashes, OTPs, session / \
 login tokens or API keys: those are not data, never select them.
 - ANALYTICS AND REPORTS (owner, 11-Dec-2026: go as far as the question needs): for analysis, \
@@ -428,6 +432,18 @@ ACTION_TOOLS = [
      "input_schema": {"type": "object", "properties": {"ref": {"type": "string"}, "kind": {"type": "string", "enum": ["fms", "delegation", "ticket", "mom", "bill"]},
                                                         "fms": {"type": "string", "description": "FMS name words, when the id is only a number"}},
                       "required": ["ref"], "additionalProperties": False}},
+    {"name": "bwms_bills", "description": "Live bills from BWMS (Billing Workflow & Monitoring System): "
+     "ref = a BWMS token (BWMS-...: that bill with its full step trail) or a bill no. / vendor / PO-WO no. "
+     "to search; filters project (code, e.g. DUET, ORIGYN), status (InProcess, AtAccounts, Archived, Cancelled), "
+     "payment_status, holder (who has it now), step (current step name); group_by (status, payment_status, "
+     "project, category, vendor, step, holder) returns counts and amount totals instead of rows.",
+     "input_schema": {"type": "object", "properties": {
+         "ref": {"type": "string"}, "project": {"type": "string"}, "status": {"type": "string"},
+         "payment_status": {"type": "string"}, "holder": {"type": "string"}, "step": {"type": "string"},
+         "group_by": {"type": "string", "enum": ["status", "payment_status", "project", "category", "vendor",
+                                                 "step", "holder"]},
+         "limit": {"type": "integer", "minimum": 1, "maximum": 200}},
+         "additionalProperties": False}},
     {"name": "portal_guide", "description": "How to use the Together We Can portal (togetherwecan.alcoverealty.in): what a module is, menu path, steps, form fields, rules, who may do it. Topic e.g. 'create delegation', 'raise support ticket', 'MOM', 'submit FMS step', 'checklist mark done', 'leave'. Empty topic lists the topics.",
      "input_schema": {"type": "object", "properties": {"topic": {"type": "string"}}, "required": ["topic"], "additionalProperties": False}},
     {"name": "fms_catalog", "description": "The FMS (workflows) on the portal, optionally filtered by words of the name; with fms_key and whether a signed flowchart exists.",
@@ -551,18 +567,6 @@ FULL_TOOLS = [
     {"name": "highrise_describe", "description": "Columns of one HighRise ERP table (schema.table).",
      "input_schema": {"type": "object", "properties": {"database": {"type": "string"}, "table": {"type": "string"}},
                       "required": ["database", "table"], "additionalProperties": False}},
-    {"name": "bwms_bills", "description": "Live bills from BWMS (Billing Workflow & Monitoring System): "
-     "ref = a BWMS token (BWMS-...: that bill with its full step trail) or a bill no. / vendor / PO-WO no. "
-     "to search; filters project (code, e.g. DUET, ORIGYN), status (InProcess, AtAccounts, Archived, Cancelled), "
-     "payment_status, holder (who has it now), step (current step name); group_by (status, payment_status, "
-     "project, category, vendor, step, holder) returns counts and amount totals instead of rows.",
-     "input_schema": {"type": "object", "properties": {
-         "ref": {"type": "string"}, "project": {"type": "string"}, "status": {"type": "string"},
-         "payment_status": {"type": "string"}, "holder": {"type": "string"}, "step": {"type": "string"},
-         "group_by": {"type": "string", "enum": ["status", "payment_status", "project", "category", "vendor",
-                                                 "step", "holder"]},
-         "limit": {"type": "integer", "minimum": 1, "maximum": 200}},
-         "additionalProperties": False}},
     {"name": "bwms_attachments", "description": "Files of one BWMS bill (ref = BWMS token, e.g. BWMS-..., "
      "or bill id): the bill copy, the PO/WO copy and every file uploaded at a step, with who uploaded it "
      "and when. Send one with send_attachment(portal='bwms', path=<path>).",
@@ -871,9 +875,7 @@ def _run_tool(scope, name, args, state):
         if not scope.all_access:            # never offered, but never trusted either
             raise tasks.ScopeError("This needs full access.")
         return bwms_client.attachments(args.get("ref"))
-    if name == "bwms_bills":
-        if not scope.all_access:            # never offered, but never trusted either
-            raise tasks.ScopeError("This needs full access.")
+    if name == "bwms_bills":                # bill status: anyone (owner, 24-Dec-2026)
         return bwms_client.bills(**{k: v for k, v in args.items() if v not in (None, "")})
     if name in _FULL_MCP:
         if not scope.all_access:            # never offered, but never trusted either

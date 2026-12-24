@@ -118,8 +118,13 @@ def _view_all_codes():
     return _cached("viewall", 60, load)
 
 
+# Status is open to everyone (owner, 24-Dec-2026: "Any Task, bill, workflow status can be
+# queried by anyone ... in all TWC, Workflow, Highrise"): every indent / PO task, read-only.
+STATUS_OPEN = True
+
+
 def can_view_all(scope):
-    if scope.all_access:
+    if STATUS_OPEN or scope.all_access:
         return True
     mine = set(_mine(scope))
     return bool(mine & (INDENT_DASH_USERS | FMS_VIEW_CANCEL_ONLY) or mine & _view_all_codes())

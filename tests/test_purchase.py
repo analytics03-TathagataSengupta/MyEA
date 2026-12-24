@@ -38,6 +38,10 @@ class PurchaseTests(unittest.TestCase):
     def setUp(self):
         P._cache.clear()
 
+    def test_status_open_to_everyone(self):
+        # owner, 24-Dec-2026: any task / bill / workflow status, anyone may ask
+        self.assertTrue(P.can_view_all(scope("AR001716")))
+
     def test_listed(self):
         self.assertIn("purchase", [m.NAME for m in features.modules()])
         self.assertEqual(P.ACTIONS, {})
@@ -53,12 +57,14 @@ class PurchaseTests(unittest.TestCase):
         self.assertIn("overdue_by", out["tasks"][0])
         self.assertIn("Construction ERP", out["note"])
 
+    @mock.patch.object(P, "STATUS_OPEN", False)   # the portal's own rule, still kept
     def test_engine_viewer_from_db_sees_all(self):
         db = FakeDB(routes())
         with patch_all(db):
             self.assertTrue(P.can_view_all(scope("AR000979")))
             self.assertFalse(P.can_view_all(scope("AR000143")))
 
+    @mock.patch.object(P, "STATUS_OPEN", False)   # the portal's own rule, still kept
     def test_others_get_involved_filter(self):
         db = FakeDB(routes())
         with patch_all(db):
@@ -79,6 +85,7 @@ class PurchaseTests(unittest.TestCase):
         self.assertEqual(out["indent"]["dashboard_status"], "PO Pending")
         self.assertTrue(any("FIND_IN_SET('1157740'" in x for x in db.queries))
 
+    @mock.patch.object(P, "STATUS_OPEN", False)   # the portal's own rule, still kept
     def test_indent_hidden_from_outsider(self):
         db = FakeDB(routes(**{"FROM fms_purchase_26.tasks t WHERE ( FIND": [],
                               "COUNT(*) AS n FROM fms_purchase_26.tasks": [{"n": 1}],
@@ -89,6 +96,7 @@ class PurchaseTests(unittest.TestCase):
                 P.run(scope("AR000143"), "91", "purchase_indent_status", {"ref": "1157740"}, new_state())
         self.assertIn("not one you are involved in", str(e.exception))
 
+    @mock.patch.object(P, "STATUS_OPEN", False)   # the portal's own rule, still kept
     def test_requisition_only_shown_to_allocatee(self):
         db = FakeDB(routes())
         with patch_all(db):
