@@ -121,6 +121,9 @@ VOICE_REPLY = _flag("VOICE_REPLY", "1")          # answer a voice note with a vo
 # Chatterjee. Everyone else: own data; an HOD also their team (access.py).
 FULL_ACCESS_CODES = {c.strip().upper() for c in _env(
     "FULL_ACCESS_CODES", "AR002251,AR000063,AR002252").split(",") if c.strip()}
+# Process Coordinators (owner, 24-Dec-2026): all TWC, BWMS and HighRise ERP data
+# and tasks, but not other people's personal fields (their own are fine).
+PC_CODES = {c.strip().upper() for c in _env("PC_CODES", "AR001982,AR002219").split(",") if c.strip()}
 # Phones (country code, digits only, comma-separated) with full access too.
 ADMIN_PHONES = {p.strip().lstrip("+") for p in _env("ADMIN_PHONES").split(",") if p.strip()}
 # The bot's owner(s): may pause the bot / switch jobs off from WhatsApp and get

@@ -7,6 +7,10 @@ Who may see what (owner, 24-Dec-2026):
                ADMIN_PHONES: all data of everyone, personal fields included.
   HOD          their own data, plus their team's (everyone whose HOD_ID is
                them): tasks, EM score, FMS pending. No personal fields.
+  PC           Process Coordinators (PC_CODES: Sangita Ghosh AR001982, Priyanka
+               Shaw AR002219): all TWC, BWMS and HighRise ERP data and tasks, like
+               full access, but other people's personal fields are blanked and
+               HR / chat data is closed; their own record is open.
   HR           (Department "HR Dept"): their own data (and team, as HOD), plus
                every employee's record with personal fields (employee_record).
   EVERYONE ELSE  their own data only. No personal fields.
@@ -62,11 +66,27 @@ def full_access_codes():
     return set(config.FULL_ACCESS_CODES) | set(PC_DIRECTORS) | set(PC_DIRECTOR_EAS)
 
 
+def is_pc(codes):
+    return bool({c.upper() for c in codes} & config.PC_CODES)
+
+
+# Personal fields (employee personal data): blanked for PCs in every query result.
+PERSONAL_COL = re.compile(
+    r"birth|(^|_)dob($|_)|contact_?number|whatsapp|personal|aadha|pan_?(card|no|number)|(^|_)pan$|"
+    r"(^|_)uan($|_)|(^|_)esi|bank|ifsc|(^|_)acc(ount)?_?(no|number)|salary|(^|_)ctc|gross_?(pay|salary)|"
+    r"net_?pay|address|emergency|nominee|blood|father|mother|spouse|husband|wife|marital|religion|caste|"
+    r"passport|voter|driving_?lic|kyc|guardian|family|children", re.I)
+# Schemas / databases with HR or private-chat data: closed to PCs.
+PERSONAL_DB = re.compile(r"\b(hrms|h2khr|alcove_chat\w*|form_12bb)\b", re.I)
+
+
 def is_full_access(codes, phone_digits=""):
     return bool({c.upper() for c in codes} & full_access_codes()) or phone_digits in config.ADMIN_PHONES
 
 
 def role_label(scope):
+    if scope.all_access and not getattr(scope, "personal_all", True):
+        return "Process Coordinator (all TWC, BWMS and ERP data; personal fields only their own)"
     if scope.all_access:
         return "full access (all employees, all data)"
     parts = []

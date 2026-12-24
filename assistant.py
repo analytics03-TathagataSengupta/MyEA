@@ -38,6 +38,7 @@ import guide
 import highrise_direct
 import mcp_client
 import pdf_report
+import access
 import tasks
 import tracker
 import writes
@@ -93,10 +94,14 @@ tokens, so combine them for ERP + BWMS totals.
 - ACCESS AND PERSONAL DATA (owner, 24-Dec-2026): FULL ACCESS (directors, EAs, Tathagata Sengupta, \
 Santanu Bhattacharya, Swattik Chatterjee) may see all data of everyone, personal fields included \
 (personal phone / email, DOB, address, salary / CTC, bank, KYC / Aadhaar / PAN, family, emergency \
-contacts, HR records, H2KHR and HRMS data, HRMS documents, Alcove Chat). HR (role says HR) may see \
-every employee's personal record through employee_record, but otherwise only their own (and, as HOD, \
-their team's) work data. An HOD sees their team's work data, never personal fields. Everyone else: \
-their own data only, never anyone's personal fields. Nobody ever gets passwords, password hashes, OTPs, session / \
+contacts, HR records, H2KHR and HRMS data, HRMS documents, Alcove Chat). PROCESS COORDINATORS \
+(role says Process Coordinator: Sangita Ghosh, Priyanka Shaw) have the full-access data tools for all \
+TWC, BWMS and HighRise ERP data and everyone's tasks, but NOT other people's personal fields (those come \
+back as [personal]; HR / chat data is closed) - their own personal record is fine (employee_record). HR \
+(role says HR) may see every employee's personal record through employee_record, but otherwise only \
+their own (and, as HOD, their team's) work data. An HOD sees their team's work data, never personal \
+fields. Everyone else: their own data only, never anyone's personal fields; their own record is fine. \
+Nobody ever gets passwords, password hashes, OTPs, session / \
 login tokens or API keys: those are not data, never select them.
 - ANALYTICS AND REPORTS (owner, 11-Dec-2026: go as far as the question needs): for analysis, \
 trend, comparison, "why", bottleneck, performance, MIS or report questions, do the full analysis \
@@ -615,7 +620,8 @@ EMPLOYEE_RECORD_TOOL = {
     "name": "employee_record",
     "description": "Full employee record (every Employee_Master field, personal ones included: personal "
                    "phone / e-mail, DOB, addresses, Aadhaar, PAN, UAN, bank, family, emergency contacts...) of "
-                   "an employee by code or name (up to 5 matches). Full access and HR only.",
+                   "an employee by code or name (up to 5 matches). Anyone may read their OWN record; other people's "
+                   "only with full access (not Process Coordinators) or HR.",
     "input_schema": {"type": "object", "properties": {"who": {"type": "string"}}, "required": ["who"],
                      "additionalProperties": False}}
 
@@ -624,8 +630,7 @@ def tools_for(scope):
     # Data tools before reply/stay_silent so the tool list stays a stable prefix for caching.
     i = _TOOL_ORDER.index("make_pdf")
     extra = features.tools_for(scope)
-    if scope.all_access or getattr(scope, "is_hr", False):
-        extra = [EMPLOYEE_RECORD_TOOL] + extra
+    extra = [EMPLOYEE_RECORD_TOOL] + extra        # own record for all; anyone's for full access / HR
     if not scope.all_access:
         return TOOLS[:i] + ACTION_TOOLS + extra + TOOLS[i:]
     return TOOLS[:i] + ACTION_TOOLS + CANCEL_TOOLS + FULL_TOOLS + extra + TOOLS[i:]
@@ -750,12 +755,30 @@ def _is_secret(k, v):
     return k.lower() == "token" and isinstance(v, str) and bool(_RANDOM.match(v)) and not v.upper().startswith("BWMS")
 
 
+def _no_personal(out):
+    """PC results: other people's personal fields blanked (access.PERSONAL_COL)."""
+    if isinstance(out, list):
+        return [_no_personal(x) for x in out]
+    if isinstance(out, dict):
+        return {k: ("[personal]" if isinstance(k, str) and access.PERSONAL_COL.search(k) and v not in (None, "")
+                    else _no_personal(v)) for k, v in out.items()}
+    return out
+
+
 def _no_secrets(out):
     if isinstance(out, list):
         return [_no_secrets(x) for x in out]
     if isinstance(out, dict):
         return {k: ("[hidden]" if _is_secret(k, v) else _no_secrets(v)) for k, v in out.items()}
     return out
+
+
+def _full_view(scope):
+    """A copy of a PC's scope that may run the data tools (results get blanked)."""
+    import copy
+    v = copy.copy(scope)
+    v.personal_all = True
+    return v
 
 
 def _run_tool(scope, name, args, state):
@@ -810,6 +833,8 @@ def _run_tool(scope, name, args, state):
         else:
             portal = (args.get("portal") or "intrasite").lower()
             path = (args.get("path") or "").strip()
+            if portal in ("hrms", "alcove_chat") and not getattr(scope, "personal_all", False):
+                raise tasks.ScopeError("HR documents and chat files are for full access only.")
             if not scope.all_access and (portal, path) not in state["allowed_files"]:
                 raise tasks.ScopeError("List the task's files with task_attachments first; only those can be read.")
             data, fname, mime = attachments.fetch(portal, path)
@@ -823,6 +848,8 @@ def _run_tool(scope, name, args, state):
     if name == "send_attachment":
         portal = (args.get("portal") or "intrasite").lower()
         path = (args.get("path") or "").strip()
+        if portal in ("hrms", "alcove_chat") and not getattr(scope, "personal_all", False):
+            raise tasks.ScopeError("HR documents and chat files are for full access only.")
         if not scope.all_access and (portal, path) not in state["allowed_files"]:
             raise tasks.ScopeError("List the task's files with task_attachments first; only those "
                                    "can be sent.")
@@ -833,9 +860,13 @@ def _run_tool(scope, name, args, state):
         return {"ok": True, "file_name": fname, "size_bytes": len(data),
                 "note": "The file will be sent with your reply."}
     if name == "employee_record":
-        if not (scope.all_access or getattr(scope, "is_hr", False)):
-            raise tasks.ScopeError("Personal records are for full access and HR only.")
-        return _no_secrets(tasks.employee_record(args.get("who")))
+        rows = tasks.employee_record(args.get("who"))
+        if not (getattr(scope, "personal_all", False) or getattr(scope, "is_hr", False)):
+            mine = {scope.me["emp_code"], *scope.me.get("aliases", [])}
+            if any(str(r.get("Emp_Code") or "").strip().upper() not in mine for r in rows):
+                raise tasks.ScopeError("You can see your own record only; other people's personal "
+                                       "details are for full access and HR.")
+        return _no_secrets(rows)
     if name == "bwms_attachments":
         if not scope.all_access:            # never offered, but never trusted either
             raise tasks.ScopeError("This needs full access.")
@@ -848,6 +879,11 @@ def _run_tool(scope, name, args, state):
         if not scope.all_access:            # never offered, but never trusted either
             raise tasks.ScopeError("This needs full access.")
         a = dict(args)
+        if not scope.personal_all:
+            # PCs: HR and private-chat data stay closed; personal columns are blanked below.
+            if access.PERSONAL_DB.search(" ".join(str(a.get(k) or "") for k in ("sql", "database", "pattern", "table"))):
+                raise tasks.ScopeError("HR and chat data are not open to Process Coordinators.")
+            return _no_personal(_run_tool(_full_view(scope), name, a, state))
         if name in ("data_query", "highrise_query"):
             a["limit"] = min(int(a.get("limit") or 200), 2000)
             a["format"] = "json"

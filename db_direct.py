@@ -69,6 +69,13 @@ def _conn():
     return c
 
 
+def _iso(v):
+    try:
+        return v.isoformat(sep=" ")          # datetime
+    except TypeError:
+        return v.isoformat()                 # date / time
+
+
 def query(sql, limit=500, timeout_ms=20000):
     """Rows (list of dicts) of one read-only SELECT."""
     if not _SELECT_RE.match(sql) or ";" in sql:
@@ -84,7 +91,7 @@ def query(sql, limit=500, timeout_ms=20000):
     except (pymysql.MySQLError, OSError, ssl.SSLError) as exc:
         _local.conn = None
         raise DirectDBError(str(exc)) from exc
-    return [{k: (v.isoformat(sep=" ") if hasattr(v, "isoformat") else v) for k, v in r.items()}
+    return [{k: (_iso(v) if hasattr(v, "isoformat") else v) for k, v in r.items()}
             for r in rows]
 
 

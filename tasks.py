@@ -168,6 +168,7 @@ class Scope:
         self.is_hod, self.is_rdoer = is_hod, is_rdoer
         self.is_director, self.is_ea = is_director, is_ea
         self.is_hr = False              # HR Dept: personal data of every employee (employee_record)
+        self.personal_all = all_access  # may see other people's personal fields (False for PCs)
         self.phone = ""                 # asker's digits (set by scope_for)
 
     def allows(self, code):
@@ -197,6 +198,13 @@ def scope_for(person, phone):
     mine = {person["emp_code"], *person.get("aliases", [])}
     if access.is_full_access(mine, digits):
         s = Scope(person, mine, all_access=True)
+        s.phone = digits
+        return s
+    if access.is_pc(mine):
+        # Process Coordinators: all data and tasks, no one else's personal fields.
+        s = Scope(person, mine, all_access=True)
+        s.personal_all = False
+        s.is_hr = bool(access.HR_DEPT.search(person.get("department") or ""))
         s.phone = digits
         return s
     lst = _in_list(mine)
