@@ -551,6 +551,11 @@ FULL_TOOLS = [
                                                  "step", "holder"]},
          "limit": {"type": "integer", "minimum": 1, "maximum": 200}},
          "additionalProperties": False}},
+    {"name": "bwms_attachments", "description": "Files of one BWMS bill (ref = BWMS token, e.g. BWMS-..., "
+     "or bill id): the bill copy, the PO/WO copy and every file uploaded at a step, with who uploaded it "
+     "and when. Send one with send_attachment(portal='bwms', path=<path>).",
+     "input_schema": {"type": "object", "properties": {"ref": {"type": "string"}}, "required": ["ref"],
+                      "additionalProperties": False}},
     {"name": "highrise_query", "description": "Read-only SQL (SQL Server) over the HighRise ERP.",
      "input_schema": {"type": "object", "properties": _SQL_PROPS, "required": ["sql", "database"],
                       "additionalProperties": False}},
@@ -785,6 +790,10 @@ def _run_tool(scope, name, args, state):
         state["files"].append((data, fname, mime))
         return {"ok": True, "file_name": fname, "size_bytes": len(data),
                 "note": "The file will be sent with your reply."}
+    if name == "bwms_attachments":
+        if not scope.all_access:            # never offered, but never trusted either
+            raise tasks.ScopeError("This needs full access.")
+        return bwms_client.attachments(args.get("ref"))
     if name == "bwms_bills":
         if not scope.all_access:            # never offered, but never trusted either
             raise tasks.ScopeError("This needs full access.")

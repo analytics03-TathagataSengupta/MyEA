@@ -160,3 +160,46 @@ def bills(ref=None, project=None, status=None, payment_status=None, holder=None,
     rows = sorted(rows, key=lambda b: str(b.get("updated_at") or ""), reverse=True)
     return {"count": len(rows), "bills": [summary(b, trail=len(rows) == 1) for b in rows[:limit]],
             "truncated": len(rows) > limit}
+
+
+def attachments(ref):
+    """Files of one bill, read from the BWMS database (alcove_bwms, read-only).
+    Paths are sent with send_attachment(portal='bwms')."""
+    import re as _re
+    import db_direct
+    ref = str(ref or "").strip()
+    if not ref:
+        raise BWMSError("Give a BWMS token (BWMS-...) or bill id.")
+    if ref.isdigit():
+        where = f"b.id = {int(ref)}"
+    elif _re.fullmatch(r"[A-Za-z0-9/_-]{3,40}", ref):
+        where = f"b.token = '{ref}'"
+    else:
+        raise BWMSError("That doesn't look like a BWMS token or bill id.")
+    bills = db_direct.query(
+        "SELECT b.id, b.token, b.bill_no, b.vendor_name, b.bill_doc_path, b.powo_doc_path "
+        f"FROM alcove_bwms.bills b WHERE {where}", limit=1)
+    if not bills:
+        raise BWMSError(f"No BWMS bill {ref}.")
+    b = bills[0]
+    files = []
+    if b.get("bill_doc_path"):
+        files.append({"what": "Bill copy", "path": b["bill_doc_path"]})
+    if b.get("powo_doc_path"):
+        files.append({"what": "PO / WO copy", "path": b["powo_doc_path"]})
+    rows = db_direct.query(
+        "SELECT a.kind, a.action, a.original_name, a.file_path, a.mime_type, a.size_bytes, a.uploaded_at, "
+        "CONCAT('Step ', s.sequence, ' ', COALESCE(uc.name, '')) AS step, u.name AS uploaded_by, c.name AS category "
+        "FROM alcove_bwms.bill_attachments a "
+        "LEFT JOIN alcove_bwms.bill_flow_steps s ON s.id = a.step_id "
+        "LEFT JOIN alcove_bwms.user_categories uc ON uc.id = s.user_category_id "
+        "LEFT JOIN alcove_bwms.users u ON u.id = a.uploaded_by "
+        "LEFT JOIN alcove_bwms.document_categories c ON c.id = a.document_category_id "
+        f"WHERE a.bill_id = {int(b['id'])} ORDER BY a.uploaded_at", limit=200)
+    for r in rows:
+        files.append({"what": r.get("category") or r.get("kind"), "step": r.get("step"), "action": r.get("action"),
+                      "name": r.get("original_name"), "path": r.get("file_path"), "mime": r.get("mime_type"),
+                      "size_kb": round((r.get("size_bytes") or 0) / 1024), "uploaded_by": r.get("uploaded_by"),
+                      "uploaded_at": str(r.get("uploaded_at") or "")})
+    return {"token": b.get("token"), "bill_no": b.get("bill_no"), "vendor": b.get("vendor_name"),
+            "files": files, "send_with": "send_attachment(portal='bwms', path=...)"}
