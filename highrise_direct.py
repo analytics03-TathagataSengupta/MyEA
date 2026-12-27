@@ -11,12 +11,15 @@ keywords, runs under READ UNCOMMITTED (never blocks the ERP) and always
 rolls back. (22-Dec-2026 the login was SELECT-only; on 27-Dec-2026 it was
 found to be sysadmin, so these code checks are now the only guard: keep them.)
 
-The ONE write (owner, 27-Dec-2026: "allow to do work from WhatsApp ... in live
+The first write (owner, 27-Dec-2026: "allow to do work from WhatsApp ... in live
 all modules"): token_process() runs HighRise's own workflow procedure
 H2KAdmin.dbo.SP_WEB_Token_Process -- the call the web app makes when someone
 approves / sends back / closes an item in their workflow inbox -- with a fixed
 statement and typed parameters. It is called only from a YES-confirmed
-features/highrise_workflow action. Nothing else here writes.
+features/highrise_workflow action. The second write, create_indent(), runs
+HighRise's own indent save procedure (Sp_RequisitionHeader_InsertUpdate) the
+same way, only from a YES-confirmed features/highrise_indent action. Nothing
+else here writes.
 
 The three entry points answer like the MCP tools they replace:
   search_objects(pattern)            -> {"matches": [{"database", "table", "column"}...]}
@@ -232,11 +235,67 @@ def token_process(transaction_id, status, processed_by, remark, to_cat=0, to_use
             while cur.nextset():    # drain any result sets so errors raised later still surface
                 pass
         except Exception as exc:  # noqa: BLE001 - SQL Server's own message, no login in it
-            msg = re.sub(r"\s+", " ", str(exc))
-            m = re.search(r"b'([^']{3,300})", msg) or re.search(r"\(\d+, b?\"?([^\"]{3,300})", msg)
-            raise HighRiseError("HighRise refused: " + (m.group(1).split("DB-Lib")[0].strip() if m else msg[:300])) from None
+            raise _refused(exc) from None
     finally:
         c.close()
+
+
+def _refused(exc):
+    msg = re.sub(r"\s+", " ", str(exc))
+    m = re.search(r"b'([^']{3,300})", msg) or re.search(r"\(\d+, b?\"?([^\"]{3,300})", msg)
+    return HighRiseError("HighRise refused: " + (m.group(1).split("DB-Lib")[0].strip() if m else msg[:300]))
+
+
+# The second write (owner, 27-Dec-2026, "do it": create indents from WhatsApp): one Material Requisition
+# line through HighRise's own save procedure -- the one the web Material Requisition screen runs per line
+# (Sp_Web_RequisitionHeader_InsertUpdate loops over it). It checks project status / start date, task
+# lock / status / project, zero estimated rate and the estimate quantity lock, numbers the indent, writes
+# the audit trail and sends HighRise's alerts. Status 1 = Unapproved, type 1 = Material Wise Requisition.
+_CREATE_INDENT = ("SET NOCOUNT ON; DECLARE @id int = 0, @sr int = 0; "
+                  "EXEC HighrisePurchase.dbo.Sp_RequisitionHeader_InsertUpdate @ReqH_id = @id OUTPUT, "
+                  "@ReqSr_no = @sr OUTPUT, @Project_Id = %d, @TaskNo = %d, @Material_Id = %d, "
+                  "@Requisition_Date = %s, @Requirement_Date = %s, @Qty = %s, @Specifications = %s, "
+                  "@Remark = %s, @Priority_Id = %d, @Brand = 0, @ReqStatus_Id = 1, @Requisition_Type = 1, "
+                  "@user_name = %s, @host_name = %s, @Parent_Budget_Id = 0; "
+                  "SELECT @id AS ReqH_id, @sr AS ReqSr_no;")
+
+
+def create_indent(project_id, task_no, material_id, qty, required_date, user_name, specification="",
+                  remark="", priority=3, host="WhatsApp"):
+    """Create one indent line; returns (ReqH_id, ReqSr_no). Fixed statement, typed parameters."""
+    q = decimal.Decimal(str(qty)).quantize(decimal.Decimal("0.0001"))
+    if q <= 0 or q >= decimal.Decimal("100000000"):
+        raise HighRiseError("Quantity must be more than 0.")
+    if int(priority) not in (1, 2, 3, 4):
+        raise HighRiseError("Priority must be 1-4.")
+    user = str(user_name or "").strip()[:30]
+    if not user:
+        raise HighRiseError("No HighRise user to act as.")
+    today = _dt.datetime.combine(_dt.date.today(), _dt.time(12))
+    need = _dt.datetime.combine(required_date, _dt.time(12))
+    params = (int(project_id), int(task_no), int(material_id), today, need, q,
+              str(specification or "")[:4000], str(remark or "")[:4000], int(priority), user, str(host)[:30])
+    c = _connect("HighrisePurchase")
+    try:
+        c.autocommit(True)          # the procedure opens and commits its own transaction
+        cur = c.cursor(as_dict=True)
+        out = None
+        try:
+            cur.execute(_CREATE_INDENT, params)
+            while True:
+                if cur.description:
+                    for r in cur.fetchall():
+                        if "ReqH_id" in r:
+                            out = r
+                if not cur.nextset():
+                    break
+        except Exception as exc:  # noqa: BLE001
+            raise _refused(exc) from None
+    finally:
+        c.close()
+    if not out or not int(out.get("ReqH_id") or 0):
+        raise HighRiseError("HighRise did not create the indent (no number returned).")
+    return int(out["ReqH_id"]), int(out["ReqSr_no"] or 0)
 
 
 def call(name, args):
