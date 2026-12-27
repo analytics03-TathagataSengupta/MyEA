@@ -18,8 +18,9 @@ approves / sends back / closes an item in their workflow inbox -- with a fixed
 statement and typed parameters. It is called only from a YES-confirmed
 features/highrise_workflow action. The second write, create_indent(), runs
 HighRise's own indent save procedure (Sp_RequisitionHeader_InsertUpdate) the
-same way, only from a YES-confirmed features/highrise_indent action. Nothing
-else here writes.
+same way, and approve_indent() HighRise's Requisition Approve procedure
+(Sp_RequisitionApprove), both only from YES-confirmed features/highrise_indent
+actions. Nothing else here writes.
 
 The three entry points answer like the MCP tools they replace:
   search_objects(pattern)            -> {"matches": [{"database", "table", "column"}...]}
@@ -275,17 +276,37 @@ def create_indent(project_id, task_no, material_id, qty, required_date, user_nam
     need = _dt.datetime.combine(required_date, _dt.time(12))
     params = (int(project_id), int(task_no), int(material_id), today, need, q,
               str(specification or "")[:4000], str(remark or "")[:4000], int(priority), user, str(host)[:30])
-    c = _connect("HighrisePurchase")
+    out = _run_out("HighrisePurchase", _CREATE_INDENT, params, "ReqH_id")
+    if not out or not int(out.get("ReqH_id") or 0):
+        raise HighRiseError("HighRise did not create the indent (no number returned).")
+    return int(out["ReqH_id"]), int(out["ReqSr_no"] or 0)
+
+
+# The third write (owner, 27-Dec-2026, "do": approvals outside the workflow inbox): Requisition Approve, as
+# the web RequisitionApprove.aspx -- approves a quantity of an indent, adds the approved line (Requisition),
+# updates the indent's approved total / status and opens its Req_App workflow item (process 160). The
+# procedure checks approved <= indent qty and <= the task estimate; its own transaction.
+_APPROVE_INDENT = ("SET NOCOUNT ON; DECLARE @d datetime = GETDATE(), @det int = 0, @tok int = 0; "
+                   "EXEC HighrisePurchase.dbo.Sp_RequisitionApprove @Requistion_Id = %d, @Approval_Date = @d, "
+                   "@Approved_Qty = %s, @Approved_by = %s, @ReqStatus_Id = 1, @ReqDet_id = @det OUTPUT, "
+                   "@Token_id = @tok OUTPUT, @Requisition_type = %d, @User_name = %s, @Host_Name = %s, "
+                   "@Map_Id = 0, @Remark = %s; "
+                   "SELECT @det AS ReqDet_id, @tok AS Token_id;")
+
+
+def _run_out(database, statement, params, key):
+    """Run one fixed statement (autocommit: the procedure owns its transaction); the row holding `key`."""
+    c = _connect(database)
+    out = None
     try:
-        c.autocommit(True)          # the procedure opens and commits its own transaction
+        c.autocommit(True)
         cur = c.cursor(as_dict=True)
-        out = None
         try:
-            cur.execute(_CREATE_INDENT, params)
+            cur.execute(statement, params)
             while True:
                 if cur.description:
                     for r in cur.fetchall():
-                        if "ReqH_id" in r:
+                        if key in r:
                             out = r
                 if not cur.nextset():
                     break
@@ -293,9 +314,25 @@ def create_indent(project_id, task_no, material_id, qty, required_date, user_nam
             raise _refused(exc) from None
     finally:
         c.close()
-    if not out or not int(out.get("ReqH_id") or 0):
-        raise HighRiseError("HighRise did not create the indent (no number returned).")
-    return int(out["ReqH_id"]), int(out["ReqSr_no"] or 0)
+    return out
+
+
+def approve_indent(reqh_id, qty, user_name, remark="", requisition_type=1, host="WhatsApp"):
+    """Approve qty of one indent; returns (approved line id, workflow token id)."""
+    q = decimal.Decimal(str(qty)).quantize(decimal.Decimal("0.0001"))
+    if q <= 0:
+        raise HighRiseError("Quantity must be more than 0.")
+    user = str(user_name or "").strip()[:50]
+    if not user:
+        raise HighRiseError("No HighRise user to act as.")
+    if int(requisition_type) == 2:
+        raise HighRiseError("This kind of requisition is not approved here.")
+    out = _run_out("HighrisePurchase", _APPROVE_INDENT,
+                   (int(reqh_id), q, user, int(requisition_type), user, str(host)[:50], str(remark or "")[:4000]),
+                   "ReqDet_id")
+    if not out or not int(out.get("ReqDet_id") or 0):
+        raise HighRiseError("HighRise did not approve the indent.")
+    return int(out["ReqDet_id"]), int(out.get("Token_id") or 0)
 
 
 def call(name, args):

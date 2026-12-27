@@ -86,5 +86,66 @@ class HighRiseIndent(unittest.TestCase):
         self.assertIn("not saved", out)
 
 
+PEND = [{"ReqH_id": 946963, "ReqSr_no": 253, "Project_Id": 16, "Project": "SANGAM", "TaskNo": 700, "Task": "T-7",
+         "Material_Id": 35443, "Material": "WP compound", "Unit": "Nos", "Qty": 80, "Approved": 0, "ReqStatus_Id": 1,
+         "Requisition_Type": 1, "Requirement_Date": "2026-12-30", "CreatedBy": "randeep.singh", "Priority": "Urgent",
+         "Spec": "", "Remark": "", "Estimated": 94, "EstApproved": 0, "Days": 10}]
+
+
+class HighRiseIndentApprove(HighRiseIndent):
+    test_unlinked_refused = test_prepare_summary_and_ea_acts_for_director = None
+    test_over_balance_warns_and_bad_inputs_refused = test_zero_rate_refused = None
+    test_create_rechecks_and_calls_fixed_write = None
+    def setUp(self):
+        super().setUp()
+        self.q = [mock.patch.object(I, "_pending", return_value=PEND), mock.patch.object(I, "has_page", return_value=True)]
+        for p in self.q:
+            p.start()
+
+    def tearDown(self):
+        for p in self.q:
+            p.stop()
+        super().tearDown()
+
+    def _prep(self, **item):
+        with mock.patch.object(I.features, "propose", side_effect=lambda ph, n, v, p, s, a: (v, p, s)):
+            return I.run(_scope("AR000979"), "91", "highrise_prepare_indent_approval",
+                         {"items": [{"indent_id": 946963, **item}]}, {})
+
+    def test_full_left_by_default_and_partial(self):
+        verb, params, summary = self._prep()
+        self.assertEqual(verb, "approve")
+        self.assertIn("approve 80", summary)
+        self.assertEqual(params["items"], [[946963, "80.0000"]])
+        self.assertEqual(self._prep(qty=30)[1]["items"], [[946963, "30.0000"]])
+
+    def test_over_left_or_estimate_or_unknown_refused(self):
+        with self.assertRaises(tasks.ScopeError):
+            self._prep(qty=81)
+        with mock.patch.object(I, "_pending", return_value=[{**PEND[0], "EstApproved": 90}]):
+            with self.assertRaises(tasks.ScopeError):
+                self._prep(qty=10)
+        with mock.patch.object(I, "_pending", return_value=[]):
+            with self.assertRaises(tasks.ScopeError):
+                self._prep()
+
+    def test_no_page_right_refused(self):
+        with mock.patch.object(I, "has_page", return_value=False):
+            with self.assertRaises(tasks.ScopeError):
+                self._prep()
+
+    def test_approve_calls_fixed_write_as_linked_user(self):
+        _, params, _ = self._prep(qty=30)
+        with mock.patch.object(highrise_direct, "approve_indent", return_value=(1, 2)) as ap:
+            out = I._approve(params, {"emp_code": "AR000979", "name": "Yashaswi Shroff"}, "91")
+        self.assertIn("✓ Indent 253", out)
+        a, kw = ap.call_args
+        self.assertEqual((a[0], str(a[1]), a[2]), (946963, "30.0000", "yss"))
+        with mock.patch.object(I, "has_page", return_value=False), \
+                mock.patch.object(highrise_direct, "approve_indent") as ap:
+            out = I._approve(params, {"emp_code": "AR000979", "name": "Y"}, "91")
+        ap.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
