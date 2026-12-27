@@ -3,8 +3,9 @@
     python3 tools/highrise_links_from_xlsx.py ~/Desktop/HighRise_User_to_Employee_Mapping_27Dec2026.xlsx
 
 Takes every row whose column J ("CONFIRMED Emp_Code") holds one employee code;
-rows left blank are not linked (they cannot act from WhatsApp). Rows marked
-"owner confirmed" in the current file are kept even if the sheet omits them.
+rows left blank are not linked (they cannot act from WhatsApp). Rows whose note
+starts with "owner" in the current file are always kept (e.g. the three
+full-access people linked to Administrator).
 """
 import csv
 import os
@@ -24,7 +25,7 @@ def main(path):
     hdr = [str(h or "") for h in rows[0]]
     iu, iid, ij = hdr.index("HighRise User"), hdr.index("HighRise User Id"), \
         next(i for i, h in enumerate(hdr) if h.startswith("CONFIRMED Emp_Code"))
-    out, bad = {}, []
+    out, bad = {}, []          # key (user id, emp code): one HighRise user may serve several people
     for r in rows[1:]:
         code = str(r[ij] or "").strip().upper()
         if not code:
@@ -32,16 +33,16 @@ def main(path):
         if not CODE.match(code):
             bad.append((r[iu], code))
             continue
-        out[int(r[iid])] = (str(r[iu]).strip(), code, "from review sheet")
+        out[(int(r[iid]), code)] = (str(r[iu]).strip(), code, "from review sheet")
     if os.path.exists(OUT):
         for r in csv.DictReader(open(OUT)):
-            if "owner confirmed" in (r.get("note") or "") and int(r["highrise_user_id"]) not in out:
-                out[int(r["highrise_user_id"])] = (r["highrise_user"], r["emp_code"], r["note"])
+            if (r.get("note") or "").startswith("owner"):
+                out[(int(r["highrise_user_id"]), r["emp_code"])] = (r["highrise_user"], r["emp_code"], r["note"])
     with open(OUT, "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["highrise_user_id", "highrise_user", "emp_code", "note"])
-        for uid in sorted(out):
-            w.writerow([uid, *out[uid]])
+        for key in sorted(out):
+            w.writerow([key[0], *out[key]])
     print(f"{len(out)} links written to {OUT}")
     for u, c in bad:
         print(f"  skipped {u}: '{c}' is not one employee code")

@@ -105,6 +105,40 @@ class HighRiseWorkflow(unittest.TestCase):
         tp.assert_not_called()
         self.assertIn("no longer waiting", out)
 
+    def test_full_access_sees_all_and_acts_as_own_user(self):
+        with open(self.path, "a") as f:
+            f.write("27,santanu,AR000063,t\n")
+        W._LINKS["mtime"] = None
+        self.assertTrue(W.full(_scope("AR000063")))
+        self.assertTrue(W.linked(_scope("AR002251")))          # full access, no HighRise user: view only
+        self.assertFalse(W.full(_scope("AR000979")))
+        seen = []
+        with mock.patch.object(W.highrise_direct, "configured", return_value=True), \
+             mock.patch.object(W, "_inbox", side_effect=lambda uids, *a, **k: seen.append(uids) or [ITEM]):
+            out = W.run(_scope("AR002251"), "91", "highrise_inbox", {}, {})
+            self.assertIsNone(seen[-1])                         # every item
+            self.assertIn("view only", " ".join(out["highrise_users"]))
+            with self.assertRaises(tasks.ScopeError):           # cannot act without a HighRise user
+                W.run(_scope("AR002251"), "91", "highrise_prepare_action",
+                      {"transaction_ids": [500], "action": "approve"}, {})
+        proposed = {}
+        with mock.patch.object(W.highrise_direct, "configured", return_value=True), \
+             mock.patch.object(W, "_inbox", return_value=[ITEM]), mock.patch.object(W, "_map", return_value=MAP3), \
+             mock.patch.object(W.features, "propose", side_effect=lambda phone, mod, verb, params, summary, actor:
+                               proposed.update(params=params, actor=actor) or {}):
+            W.run(_scope("AR000063", "Santanu Bhattacharya"), "91", "highrise_prepare_action",
+                  {"transaction_ids": [500], "action": "approve"}, {})
+        step = proposed["params"]["steps"][0]
+        self.assertEqual((step["user"], step["full"]), ("santanu", True))
+        calls = []
+        with mock.patch.object(W.highrise_direct, "configured", return_value=True), \
+             mock.patch.object(W, "_inbox", return_value=[ITEM]), \
+             mock.patch.object(W.highrise_direct, "token_process", side_effect=lambda *a, **k: calls.append(a)), \
+             mock.patch.object(W.highrise_direct, "rows", return_value=[{"Status": 1}]):
+            W._act(proposed["params"], proposed["actor"], "91")
+        self.assertEqual(calls[0][2], "santanu")
+        self.assertIn("full access", calls[0][3])
+
     def test_token_process_is_fixed_statement(self):
         cur = mock.MagicMock()
         cur.nextset.return_value = None

@@ -112,8 +112,15 @@ def identities(scope):
     return out
 
 
+def full(scope):
+    """Full ERP access (owner, 27-Dec-2026: "FULL_ACCESS_CODES ... have all erp access too"): every
+    pending workflow item, any person's; they act under their OWN linked HighRise user, so HighRise's
+    audit trail names the real person."""
+    return bool(_own_codes(scope) & (set(access.NAMED_FULL) | {c.upper() for c in config.FULL_ACCESS_CODES}))
+
+
 def linked(scope):
-    return bool(identities(scope))
+    return full(scope) or bool(identities(scope))
 
 
 # ── reads ───────────────────────────────────────────────────────────────────
@@ -127,9 +134,10 @@ def _ids(xs):
 
 
 def _inbox(uids, kind="", project="", transaction_ids=None, limit=MAX_LIST, include_old=False):
-    u = _ids(uids)
-    where = [f"(tt.to_userid IN ({u}) OR (ISNULL(tt.to_userid, 0) = 0 AND tt.ToCat_Id IN "
-             f"(SELECT uic.Cat_Id FROM H2KAdmin.dbo.Users_In_Cat uic WHERE uic.User_Id IN ({u}))))"]
+    u = _ids(uids or [])
+    where = ["1 = 1"] if uids is None else [  # None = every item (full access)
+        f"(tt.to_userid IN ({u}) OR (ISNULL(tt.to_userid, 0) = 0 AND tt.ToCat_Id IN "
+        f"(SELECT uic.Cat_Id FROM H2KAdmin.dbo.Users_In_Cat uic WHERE uic.User_Id IN ({u}))))"]
     if kind in _KINDS:
         where.append(_KINDS[kind])
     words = [w for w in re.sub(r"[^A-Za-z0-9 ]", " ", str(project or "")).split() if len(w) >= 2][:3]
@@ -145,18 +153,19 @@ def _inbox(uids, kind="", project="", transaction_ids=None, limit=MAX_LIST, incl
                      tt.Project_id, LTRIM(RTRIM(p.ProjNm)) Project, tt.ToCat_Id, LTRIM(RTRIM(tc.Cat_Name)) Category,
                      ISNULL(tt.to_userid, 0) to_userid, tt.Map_Id, tt.GUID, tt.Ref_Id, tt.TokenType_ID,
                      LTRIM(RTRIM(tt.Remark)) Remark, LTRIM(RTRIM(ty.TokenType_Name)) Workflow, ty.DocType_Id,
-                     LTRIM(RTRIM(fu.User_Name)) FromUser,
+                     LTRIM(RTRIM(fu.User_Name)) FromUser, LTRIM(RTRIM(tu.User_Name)) ToUser,
                      DATEDIFF(day, tt.TDate, GETDATE()) DaysWaiting
                 FROM H2KAdmin.dbo.Token_Transaction tt
                 LEFT JOIN H2KAdmin.dbo.Token_Types ty ON ty.TokenType_id = tt.TokenType_ID
                 LEFT JOIN H2KAdmin.dbo.User_Category tc ON tc.Cat_Id = tt.ToCat_Id
                 LEFT JOIN H2KAdmin.dbo.Users fu ON fu.USER_Id = tt.FromUser_Id
+                LEFT JOIN H2KAdmin.dbo.Users tu ON tu.USER_Id = tt.to_userid
                 LEFT JOIN HighriseEngineering.dbo.Project p ON p.ProjNo = tt.Project_id
                WHERE tt.Status IN (0, 3)
                  AND NOT EXISTS (SELECT 1 FROM H2KAdmin.dbo.Token_Transaction t2
                                   WHERE t2.Token_id = tt.Token_id AND t2.Transaction_id > tt.Transaction_id)
                  AND {' AND '.join(where)}
-               ORDER BY CASE WHEN tt.to_userid IN ({u}) THEN 0 ELSE 1 END, tt.TDate DESC"""
+               ORDER BY {"" if uids is None else f"CASE WHEN tt.to_userid IN ({u}) THEN 0 ELSE 1 END, "}tt.TDate DESC"""
     return highrise_direct.rows(sql, DB, limit=int(limit) + 1)
 
 
@@ -269,6 +278,8 @@ def _show(item, ident):
          "last_remark": (item.get("Remark") or "")[:200] or None, "level": item.get("Category")}
     if ident.get("for"):
         d["for_director"] = ident["for"]
+    if ident.get("all"):
+        d["waiting_for"] = item.get("ToUser") or item.get("Category")
     return {k: v for k, v in d.items() if v not in (None, "")}
 
 
@@ -315,17 +326,22 @@ def _require_configured():
 def run(scope, phone, name, args, state):
     _require_configured()
     idents = identities(scope)
-    if not idents:
+    is_full = full(scope)
+    if not idents and not is_full:
         raise tasks.ScopeError("You are not linked to a HighRise user yet. Ask the bot owner to link you.")
+    uids = None if is_full else [i["uid"] for i in idents]
     if name == "highrise_inbox":
         kind = (args.get("kind") or "all").lower()
-        rows = _inbox([i["uid"] for i in idents], kind, args.get("project") or "",
-                      include_old=bool(args.get("include_old")))
+        rows = _inbox(uids, kind, args.get("project") or "", include_old=bool(args.get("include_old")))
         out = []
         for r in rows[:MAX_LIST]:
-            ident = _ident_for(r, idents) or idents[0]
-            out.append(_show(r, ident))
+            ident = _ident_for(r, idents) if idents else None
+            out.append(_show(r, ident or {"all": True, "for": ""}))
         acting = sorted({i["user"] + (f" (for {i['for']})" if i["for"] else "") for i in idents})
+        if is_full:
+            acting.append("full ERP access: every pending item" +
+                          ("" if any(not i["for"] for i in idents) else
+                           " (view only: you have no HighRise user of your own to act as)"))
         return {"highrise_users": acting, "count": len(out), "more": len(rows) > MAX_LIST, "items": out,
                 "note": "Ids are workflow step ids for highrise_prepare_action."}
     if name == "highrise_prepare_action":
@@ -346,8 +362,7 @@ def run(scope, phone, name, args, state):
         remark = re.sub(r"\s+", " ", str(args.get("remark") or "")).strip()[:600]
         if action in ("send_back", "close") and not remark:
             raise tasks.ScopeError("A remark is needed to send back or close: what should they know?")
-        rows = {int(r["Transaction_id"]): r for r in _inbox([i["uid"] for i in idents], transaction_ids=ids,
-                                                             limit=MAX_BATCH)}
+        rows = {int(r["Transaction_id"]): r for r in _inbox(uids, transaction_ids=ids, limit=MAX_BATCH)}
         missing = [i for i in ids if i not in rows]
         if missing:
             raise tasks.ScopeError(f"Not waiting for you in HighRise (or already done): {', '.join(map(str, missing))}.")
@@ -355,15 +370,23 @@ def run(scope, phone, name, args, state):
         for t in ids:
             item = rows[t]
             ident = _ident_for(item, idents)
+            if not ident and is_full:
+                ident = next(({**i, "full": True} for i in idents if not i["for"]), None)
+                if not ident:
+                    raise tasks.ScopeError("You have full ERP access but no HighRise user of your own to act as. "
+                                           "Ask for a HighRise user to be created and linked to your code.")
             if not ident:
                 raise tasks.ScopeError(f"Item {t} is not waiting for you.")
             to_cat, to_user, what = _plan(item, action, args.get("forward_to"))
             steps.append({"tid": t, "uid": ident["uid"], "user": ident["user"], "for": ident["for"],
+                          "full": bool(ident.get("full")),
                           "to_cat": to_cat, "to_user": to_user, "guid": int(item.get("GUID") or 504),
                           "status": ACTIONS_STATUS[action], "action": action})
             desc = item.get("Description") or item.get("TokenName") or ""
             lines.append(f"• {item.get('Workflow') or ''} – {item.get('Project') or ''} – {desc[:140]}\n"
-                         f"  → {what}" + (f" (as {ident['user']} for {ident['for']})" if ident["for"] else ""))
+                         f"  → {what}" + (f" (as {ident['user']} for {ident['for']})" if ident["for"] else "") +
+                         (f" (full access, as your HighRise user {ident['user']}; it was waiting for "
+                          f"{item.get('ToUser') or item.get('Category')})" if ident.get("full") else ""))
         me = scope.me or {}
         summary = (f"HighRise: {action.replace('_', ' ').upper()} {len(steps)} item(s)\n" + "\n".join(lines) +
                    (f"\nRemark: {remark}" if remark else "") + "\nReply YES to do this in HighRise (live), NO to cancel.")
@@ -377,6 +400,7 @@ def _act(params, actor, phone):
     _require_configured()
     scope = tasks.Scope(actor, [actor.get("emp_code")]) if isinstance(actor, dict) else None
     idents = identities(scope) if scope else []
+    is_full = bool(scope) and full(scope)
     by_uid = {i["uid"]: i for i in idents}
     results = []
     for s in params.get("steps") or []:
@@ -385,13 +409,13 @@ def _act(params, actor, phone):
         if not ident:
             results.append(f"✗ {tid}: you are no longer linked to that HighRise user.")
             continue
-        rows = _inbox([ident["uid"]], transaction_ids=[tid], limit=1)
+        rows = _inbox(None if s.get("full") and is_full else [ident["uid"]], transaction_ids=[tid], limit=1)
         if not rows:
             results.append(f"✗ {tid}: no longer waiting (someone acted on it already).")
             continue
         item = rows[0]
         tag = f"[WhatsApp: {params.get('by') or ''} {params.get('code') or ''}" + \
-              (f" for {ident['for']}" if ident["for"] else "") + "]"
+              (f" for {ident['for']}" if ident["for"] else "") + (", full access" if s.get("full") else "") + "]"
         remark = ((params.get("remark") or ("Approved" if s["action"] == "approve" else "")) + " " + tag).strip()
         try:
             highrise_direct.token_process(tid, int(s["status"]), ident["user"], remark,
