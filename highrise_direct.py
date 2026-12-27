@@ -6,11 +6,17 @@ HIGHRISE_PORT / HIGHRISE_USER / HIGHRISE_PASSWORD in .env) instead of only
 through the MCP server's highrise_* tools. When HIGHRISE_HOST is empty the
 bot keeps using MCP (call() below falls back).
 
-Read-only twice over: the alcove_bot login has only SELECT ALL USER
-SECURABLES / VIEW DEFINITION (no database roles, checked 22-Dec-2026), and
 query() accepts one SELECT / WITH statement, refuses write and admin
 keywords, runs under READ UNCOMMITTED (never blocks the ERP) and always
-rolls back.
+rolls back. (22-Dec-2026 the login was SELECT-only; on 27-Dec-2026 it was
+found to be sysadmin, so these code checks are now the only guard: keep them.)
+
+The ONE write (owner, 27-Dec-2026: "allow to do work from WhatsApp ... in live
+all modules"): token_process() runs HighRise's own workflow procedure
+H2KAdmin.dbo.SP_WEB_Token_Process -- the call the web app makes when someone
+approves / sends back / closes an item in their workflow inbox -- with a fixed
+statement and typed parameters. It is called only from a YES-confirmed
+features/highrise_workflow action. Nothing else here writes.
 
 The three entry points answer like the MCP tools they replace:
   search_objects(pattern)            -> {"matches": [{"database", "table", "column"}...]}
@@ -199,6 +205,38 @@ def describe_table(database, table):
     if not cols:
         raise HighRiseError(f"No table {sch}.{tab} in {db.strip()}.")
     return {"database": db, "table": f"{sch}.{tab}", "columns": cols}
+
+
+_TOKEN_PROCESS = ("EXEC H2KAdmin.dbo.SP_WEB_Token_Process @TransactionId = %d, @Remark = %s, @Status = %d, "
+                  "@Processed_By = %s, @ToCategoryId = %d, @ToUserId = %d, @GUID = %d")
+TOKEN_APPROVE, TOKEN_SEND_BACK, TOKEN_CLOSE = 1, 2, 4
+
+
+def token_process(transaction_id, status, processed_by, remark, to_cat=0, to_user=0, guid=504):
+    """Approve (1) / send back (2) / close (4) one workflow item, exactly as the
+    HighRise web inbox does. The procedure checks the item's state and runs in
+    its own transaction (rolls back on any error); its error text is returned
+    as HighRiseError. Fixed statement, typed parameters: no SQL is built here."""
+    if int(status) not in (TOKEN_APPROVE, TOKEN_SEND_BACK, TOKEN_CLOSE):
+        raise HighRiseError("Unknown workflow action.")
+    params = (int(transaction_id), str(remark or "")[:1000], int(status), str(processed_by or "").strip()[:255],
+              int(to_cat or 0), int(to_user or 0), int(guid))
+    if not params[3]:
+        raise HighRiseError("No HighRise user to act as.")
+    c = _connect("H2KAdmin")
+    try:
+        c.autocommit(True)          # the procedure opens and commits / rolls back its own transaction
+        cur = c.cursor()
+        try:
+            cur.execute(_TOKEN_PROCESS, params)
+            while cur.nextset():    # drain any result sets so errors raised later still surface
+                pass
+        except Exception as exc:  # noqa: BLE001 - SQL Server's own message, no login in it
+            msg = re.sub(r"\s+", " ", str(exc))
+            m = re.search(r"b'([^']{3,300})", msg) or re.search(r"\(\d+, b?\"?([^\"]{3,300})", msg)
+            raise HighRiseError("HighRise refused: " + (m.group(1).split("DB-Lib")[0].strip() if m else msg[:300])) from None
+    finally:
+        c.close()
 
 
 def call(name, args):
