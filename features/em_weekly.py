@@ -21,7 +21,7 @@ rules, WND % = -(pending / total), WND on-time % = -(delayed / done)
   * the commitment for the week (APP._em_commitments_lookup :4048).
 Every message says the EM counts are the bot's approximation.
 
-Job em_weekly_wa: Saturday 18:30 IST, only with EM_WEEKLY_WA=1 (default off).
+Job em_weekly_wa: RETIRED 28-Dec-2026 - the portal sends the HODs the EM PDFs on WhatsApp instead.
 Job em_midweek_wa: Wednesday 17:00 IST, each person's week so far and what is
 still due before Sunday, only with EM_MIDWEEK=1 (default off; see below).
 """
@@ -347,4 +347,8 @@ def run(scope, phone, name, args, state):
 
 
 ACTIONS = {}
-JOBS = [Job("em_weekly_wa", when, weekly_run, key=key), Job("em_midweek_wa", midweek_when, midweek_run)]
+# The Saturday text summary (em_weekly_wa) is retired (owner 28-Dec-2026: "EM Scores should also go in
+# PDF not Text to HoDs ... in whatsapp pdf only go no text"): the portal's em_weekly_mail.py now sends
+# each HOD the EM Master List + EM Task Details PDFs on WhatsApp with the Saturday mail, and the
+# Reporting Directors and their EAs get theirs on Monday 09:00. weekly_run stays for reference only.
+JOBS = [Job("em_midweek_wa", midweek_when, midweek_run)]

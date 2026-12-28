@@ -82,7 +82,8 @@ class Job(Base):
             self.assertFalse(em_weekly.when(datetime(2026, 12, 11, 18, 30)))
             self.assertFalse(em_weekly.when(datetime(2026, 12, 12, 18, 31)))
         self.assertEqual(em_weekly.key(NOW), "2026-12-07")
-        self.assertIn("em_weekly_wa", [j.name for j in features.jobs()])
+        # retired 28-Dec-2026: the portal sends the HODs the EM PDFs on WhatsApp instead of this text
+        self.assertNotIn("em_weekly_wa", [j.name for j in features.jobs()])
 
     def test_run(self):
         with mock.patch.dict(os.environ, {"EM_WEEKLY_WA": ""}), patch_all(db()) as sent:
