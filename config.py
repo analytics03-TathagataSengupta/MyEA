@@ -114,16 +114,19 @@ VOICE_REPLY = _flag("VOICE_REPLY", "1")          # answer a voice note with a vo
 
 # ── Who the bot answers ───────────────────────────────────────────────────
 # Full access: every employee and every data source, personal fields included.
-# Owner, 24-Dec-2026: "Only Directors, EA, Tathagata Sengupta, Santanu
-# Bhattacharya, Swattik Chatterjee access to all data". Directors and EAs come
-# from access.py (PC_DIRECTORS / PC_DIRECTOR_EAS); this list names the rest:
+# Owner, 01-Jan-2027: all data, view and edit, personal included, ONLY for
+# Tathagata Sengupta, Santanu Bhattacharya, Swattik Chatterjee, Directors and EAs. Directors and EAs
+# come from access.py (PC_DIRECTORS / PC_DIRECTOR_EAS); this list names the rest:
 # AR002251 Tathagata Sengupta, AR000063 Santanu Bhattacharya, AR002252 Swattik
-# Chatterjee. Everyone else: own data; an HOD also their team (access.py).
+# Chatterjee. Everyone else: own
+# data; an HOD also their team (access.py).
 FULL_ACCESS_CODES = {c.strip().upper() for c in _env(
     "FULL_ACCESS_CODES", "AR002251,AR000063,AR002252").split(",") if c.strip()}
-# Process Coordinators (owner, 24-Dec-2026): all TWC, BWMS and HighRise ERP data
-# and tasks, but not other people's personal fields (their own are fine).
-PC_CODES = {c.strip().upper() for c in _env("PC_CODES", "AR001982,AR002219").split(",") if c.strip()}
+# PC tier (owner, 24-Dec-2026; 01-Jan-2027 adds Subrata Das AR000623, Sagar Das
+# AR000773): all TWC, BWMS and HighRise ERP data and
+# tasks, editable except HighRise (view only), but not other people's personal
+# fields (their own are fine).
+PC_CODES = {c.strip().upper() for c in _env("PC_CODES", "AR001982,AR002219,AR000623,AR000773").split(",") if c.strip()}
 # Phones (country code, digits only, comma-separated) with full access too.
 ADMIN_PHONES = {p.strip().lstrip("+") for p in _env("ADMIN_PHONES").split(",") if p.strip()}
 # The bot's owner(s): may pause the bot / switch jobs off from WhatsApp and get

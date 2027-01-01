@@ -98,6 +98,8 @@ def identities(scope):
     """HighRise users the asker may act as: [{uid, user, code, for}] where
     `for` is '' for themselves or the Director's name for an EA."""
     own = _own_codes(scope)
+    if view_only(scope):
+        return []                   # HighRise view only: no user to act as (owner, 01-Jan-2027)
     directors = {}
     for c in own:
         if c in access.PC_DIRECTOR_EAS:
@@ -112,11 +114,19 @@ def identities(scope):
     return out
 
 
+def view_only(scope):
+    """PC tier (access.PC: Process Coordinators, Subrata Das, Sagar Das): every
+    HighRise item visible, none actionable (owner, 01-Jan-2027: "Not Editable of Highrise")."""
+    own = _own_codes(scope)
+    return access.is_pc(own) and not access.is_full_access(own)
+
+
 def full(scope):
     """Full ERP access (owner, 27-Dec-2026: "FULL_ACCESS_CODES ... have all erp access too"): every
     pending workflow item, any person's; they act under their OWN linked HighRise user, so HighRise's
-    audit trail names the real person."""
-    return bool(_own_codes(scope) & (set(access.NAMED_FULL) | {c.upper() for c in config.FULL_ACCESS_CODES}))
+    audit trail names the real person. The PC tier sees every item too, but view only."""
+    return bool(_own_codes(scope) & (set(access.NAMED_FULL) | {c.upper() for c in config.FULL_ACCESS_CODES})) \
+        or view_only(scope)
 
 
 def linked(scope):
@@ -330,6 +340,9 @@ def run(scope, phone, name, args, state):
     if not idents and not is_full:
         raise tasks.ScopeError("You are not linked to a HighRise user yet. Ask the bot owner to link you.")
     uids = None if is_full else [i["uid"] for i in idents]
+    if name != "highrise_inbox" and view_only(scope):
+        raise tasks.ScopeError("HighRise is view only for you: you can see every item but not approve, "
+                               "send back, close or enter anything in HighRise.")
     if name == "highrise_inbox":
         kind = (args.get("kind") or "all").lower()
         rows = _inbox(uids, kind, args.get("project") or "", include_old=bool(args.get("include_old")))
@@ -399,6 +412,8 @@ def run(scope, phone, name, args, state):
 def _act(params, actor, phone):
     _require_configured()
     scope = tasks.Scope(actor, [actor.get("emp_code")]) if isinstance(actor, dict) else None
+    if scope and view_only(scope):
+        return "HighRise is view only for you: nothing was done."
     idents = identities(scope) if scope else []
     is_full = bool(scope) and full(scope)
     by_uid = {i["uid"]: i for i in idents}

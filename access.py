@@ -1,16 +1,19 @@
 """
-Who may see what (owner, 24-Dec-2026):
+Who may see what (owner, 24-Dec-2026; tiers changed 01-Jan-2027):
 
   FULL ACCESS  every director (PC_DIRECTORS) and EA (PC_DIRECTOR_EAS), plus
                FULL_ACCESS_CODES (Tathagata Sengupta AR002251, Santanu
-               Bhattacharya AR000063, Swattik Chatterjee AR002252) and
-               ADMIN_PHONES: all data of everyone, personal fields included.
+               Bhattacharya AR000063, Swattik Chatterjee AR002252) and ADMIN_PHONES: all data of everyone,
+               personal fields included; view and edit everywhere.
   HOD          their own data, plus their team's (everyone whose HOD_ID is
                them): tasks, EM score, FMS pending. No personal fields.
-  PC           Process Coordinators (PC_CODES: Sangita Ghosh AR001982, Priyanka
-               Shaw AR002219): all TWC, BWMS and HighRise ERP data and tasks, like
-               full access, but other people's personal fields are blanked and
-               HR / chat data is closed; their own record is open.
+  PC           PC_CODES (owner, 01-Jan-2027): Process Coordinators Sangita Ghosh
+               AR001982, Priyanka Shaw AR002219, plus Subrata Das AR000623 and Sagar
+               Das AR000773: all TWC, BWMS and HighRise
+               ERP data and tasks; editable in TWC / BWMS / other portals like full
+               access, but HighRise is VIEW ONLY (no HighRise action or entry);
+               other people's personal fields are blanked and HR / chat data is
+               closed; their own record is open.
   HR           (Department "HR Dept"): their own data (and team, as HOD), plus
                every employee's record with personal fields (employee_record).
   EVERYONE ELSE  their own data only. No personal fields.
@@ -63,8 +66,11 @@ def director_codes(code):
 
 
 # Always full access, whatever FULL_ACCESS_CODES says in the deployed env
-# (owner, 24-Dec-2026: Tathagata Sengupta, Santanu Bhattacharya, Swattik Chatterjee).
+# (owner, 01-Jan-2027: Tathagata Sengupta, Santanu Bhattacharya, Swattik Chatterjee).
 NAMED_FULL = {"AR002251", "AR000063", "AR002252"}
+
+# Always in the PC tier, whatever PC_CODES says in the deployed env (owner, 01-Jan-2027).
+NAMED_PC = {"AR001982", "AR002219", "AR000623", "AR000773"}
 
 
 # Any active employee whose Designation names a Director, Executive Assistant or
@@ -99,7 +105,7 @@ def full_access_codes():
 
 
 def is_pc(codes):
-    return bool({c.upper() for c in codes} & config.PC_CODES)
+    return bool({c.upper() for c in codes} & (config.PC_CODES | NAMED_PC))
 
 
 # Personal fields (employee personal data): blanked for PCs in every query result.

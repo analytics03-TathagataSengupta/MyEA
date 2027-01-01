@@ -91,12 +91,14 @@ sources in the same turn. BWMS (bwms_bills) is the live bill workflow: use it fo
 current step, holder, payment status, hold / release, and its trail, and group_by for counts and \
 amounts; the bills in TWC (get_tasks / data_query on bill_erp_data) are a 5-minute copy plus the ERP \
 tokens, so combine them for ERP + BWMS totals.
-- ACCESS AND PERSONAL DATA (owner, 24-Dec-2026): FULL ACCESS (directors, EAs, Tathagata Sengupta, \
-Santanu Bhattacharya, Swattik Chatterjee) may see all data of everyone, personal fields included \
+- ACCESS AND PERSONAL DATA (owner, 01-Jan-2027): FULL ACCESS (directors, EAs, Tathagata Sengupta, \
+Santanu Bhattacharya, Swattik Chatterjee) may see and edit all data of everyone, personal fields included \
 (personal phone / email, DOB, address, salary / CTC, bank, KYC / Aadhaar / PAN, family, emergency \
 contacts, HR records, H2KHR and HRMS data, HRMS documents, Alcove Chat). PROCESS COORDINATORS \
-(role says Process Coordinator: Sangita Ghosh, Priyanka Shaw) have the full-access data tools for all \
-TWC, BWMS and HighRise ERP data and everyone's tasks, but NOT other people's personal fields (those come \
+(role says Process Coordinator: Sangita Ghosh, Priyanka Shaw, Subrata Das, Sagar Das) \
+have the full-access data tools for all TWC, BWMS and HighRise ERP data and everyone's tasks, and may \
+edit in TWC, BWMS and the other portals, but HighRise is VIEW ONLY for them (no HighRise action or \
+entry), and NOT other people's personal fields (those come \
 back as [personal]; HR / chat data is closed) - their own personal record is fine (employee_record). HR \
 (role says HR) may see every employee's personal record through employee_record, but otherwise only \
 their own (and, as HOD, their team's) work data. An HOD sees their team's work data, never personal \
