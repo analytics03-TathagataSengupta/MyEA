@@ -126,6 +126,10 @@ FULL_ACCESS_CODES = {c.strip().upper() for c in _env(
 # AR000773): all TWC, BWMS and HighRise ERP data and
 # tasks, editable except HighRise (view only), but not other people's personal
 # fields (their own are fine).
+# Material market price from the internet (features/market_price.py): full access,
+# Purchase / Procurement Dept by Employee_Master Department, plus these Emp Ids
+# (owner, 01-Jan-2027: "map by Emp Id").
+MARKET_PRICE_CODES = {c.strip().upper() for c in _env("MARKET_PRICE_CODES").split(",") if c.strip()}
 PC_CODES = {c.strip().upper() for c in _env("PC_CODES", "AR001982,AR002219,AR000623,AR000773").split(",") if c.strip()}
 # Phones (country code, digits only, comma-separated) with full access too.
 ADMIN_PHONES = {p.strip().lstrip("+") for p in _env("ADMIN_PHONES").split(",") if p.strip()}
